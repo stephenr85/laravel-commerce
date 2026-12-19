@@ -556,6 +556,13 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
             $params['transfer_data'] = ['destination' => $order->split->payeeRef];
         }
 
+        // coaster-tax 01: link the host's tax calculation, so Stripe records the tax when this intent succeeds and reverses it
+        // on a refund (https://docs.stripe.com/tax/payment-intent/simplified). The amount above is already its total. With
+        // none, no `hooks` key: the request is what it was before.
+        if ($order->taxCalculationRef !== null) {
+            $params['hooks'] = ['inputs' => ['tax' => ['calculation' => $order->taxCalculationRef]]];
+        }
+
         return $params;
     }
 

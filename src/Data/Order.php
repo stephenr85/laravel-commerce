@@ -49,6 +49,10 @@ class Order extends Data implements SchemaIdentity
         public ?PaymentActionKind $hosted = null,
         // Where the hosted leg returns the browser. Stripe substitutes `{CHECKOUT_SESSION_ID}` when present.
         public ?string $returnUrl = null,
+        // coaster-tax 01: a provider tax calculation the host made for this Order (Stripe: `taxcalc_…`), charged with
+        // `paymentMethodRef` beside it. The host makes it and puts its total, tax included, in `total`; the driver only links
+        // it to the charge (Stripe: `hooks[inputs][tax][calculation]`), so the tax is recorded on success and reversed on a refund.
+        public ?string $taxCalculationRef = null,
     ) {}
 
     /**
@@ -69,6 +73,7 @@ class Order extends Data implements SchemaIdentity
         ?Split $split = null,
         ?PaymentActionKind $hosted = null,
         ?string $returnUrl = null,
+        ?string $taxCalculationRef = null,
     ): self {
         $currency ??= $lineItems[0]->amount->currency ?? config('commerce.currency', 'USD');
 
@@ -94,6 +99,7 @@ class Order extends Data implements SchemaIdentity
             split: $split,
             hosted: $hosted,
             returnUrl: $returnUrl,
+            taxCalculationRef: $taxCalculationRef,
         );
     }
 
@@ -112,9 +118,11 @@ class Order extends Data implements SchemaIdentity
     /**
      * Version 2 (purchase-walkthrough BUY-02): gained `hosted` and `returnUrl`, additive and nullable, so the v1 -> v2 step is the
      * identity on a stored payload. v1 stays frozen as written.
+     *
+     * Version 3 (coaster-tax 01): gained `taxCalculationRef`, additive and nullable, so the v2 -> v3 step is the identity too.
      */
     public static function schemaVersion(): int
     {
-        return 2;
+        return 3;
     }
 }

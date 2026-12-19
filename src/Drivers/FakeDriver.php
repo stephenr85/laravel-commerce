@@ -49,6 +49,9 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
     /** @var list<Throwable|array{status: PaymentStatus, errorCode: string|null}> */
     private static array $script = [];
 
+    /** @var list<Order> Every Order pay() was given, in order, so a host's test can see what it passed (a tax calculation, say). */
+    private static array $orders = [];
+
     public function name(): string
     {
         return 'fake';
@@ -59,6 +62,8 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
 
     public function pay(Order $order): Payment
     {
+        self::$orders[] = $order;
+
         // BUY-02 (C-11): a hosted leg is a local confirm page, so the browser leg is exercised with no provider. It is a
         // redirect even when the Order asked for `embedded`: there is no provider session to mount under the fake.
         if ($order->hosted !== null) {
@@ -195,10 +200,22 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
         }
     }
 
-    /** Reset the scripted outcomes — call between tests that script the driver. */
+    /**
+     * The Orders pay() was given since the last clearFakes(), oldest first, each as passed (its `taxCalculationRef`
+     * included). In-process only, like the script.
+     *
+     * @return list<Order>
+     */
+    public static function paidOrders(): array
+    {
+        return self::$orders;
+    }
+
+    /** Reset the scripted outcomes and the recorded Orders — call between tests that script or read the driver. */
     public static function clearFakes(): void
     {
         self::$script = [];
+        self::$orders = [];
     }
 
     /**
