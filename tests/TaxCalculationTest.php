@@ -1,8 +1,13 @@
 <?php
 
+use Illuminate\Support\Facades\Http;
 use Rushing\Commerce\Contracts\CustomerVault;
+use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Data\Order;
+use Rushing\Commerce\Data\Split;
 use Rushing\Commerce\Drivers\FakeDriver;
+use Rushing\Commerce\Enums\Cadence;
+use Rushing\Commerce\Enums\PaymentActionKind;
 use Rushing\Commerce\MoneyIn;
 use Rushing\Commerce\Tests\Support\CannedStripeHttpClient;
 use Rushing\Commerce\Tests\Support\RecordingCustomerVault;
@@ -76,3 +81,46 @@ it('records each Order the fake driver is given, its calculation kept', function
     FakeDriver::clearFakes();
     expect(FakeDriver::paidOrders())->toBe([]);
 });
+
+it('sends the calculation on the split (Http) path too, form-encoded as hooks[inputs][tax][calculation]', function () {
+    Http::fake([
+        'api.stripe.com/v1/payment_intents' => Http::response([
+            'id' => 'pi_split_tax', 'object' => 'payment_intent', 'status' => 'succeeded',
+        ], 200),
+    ]);
+
+    $order = Order::for(
+        customer: testOrder()->customer,
+        lineItems: testOrder(minorUnits: 2675)->lineItems,
+        split: new Split(platformFee: Money::of(500), payeeRef: 'acct_seller_1'),
+        taxCalculationRef: 'taxcalc_split_1',
+    );
+    app(MoneyIn::class)->place($order, 'stripe');
+
+    Http::assertSent(fn ($request) => $request->url() === 'https://api.stripe.com/v1/payment_intents'
+        && $request['hooks'] === ['inputs' => ['tax' => ['calculation' => 'taxcalc_split_1']]]
+        && str_contains(urldecode($request->body()), 'hooks[inputs][tax][calculation]=taxcalc_split_1')
+        && (int) $request['amount'] === 2675);
+});
+
+it('refuses a calculation on a hosted or a recurring Order, on either rail, before any charge', function (string $driver, string $case) {
+    $order = $case === 'hosted'
+        ? testOrder(minorUnits: 2675)
+        : testOrder(minorUnits: 2675, cadence: Cadence::Recurring);
+    if ($case === 'hosted') {
+        $order->hosted = PaymentActionKind::Redirect;
+        $order->returnUrl = 'https://acme.test/back';
+    }
+    $order->taxCalculationRef = 'taxcalc_test_1';
+
+    expect(fn () => app(MoneyIn::class)->place($order, $driver))
+        ->toThrow(InvalidArgumentException::class, 'Order::$taxCalculationRef');
+
+    expect($this->stripe->requests)->toBe([])
+        ->and(FakeDriver::paidOrders())->toBe([]);
+})->with([
+    'stripe, hosted' => ['stripe', 'hosted'],
+    'stripe, recurring' => ['stripe', 'recurring'],
+    'fake, hosted' => ['fake', 'hosted'],
+    'fake, recurring' => ['fake', 'recurring'],
+]);

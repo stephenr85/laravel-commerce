@@ -16,6 +16,7 @@ use Rushing\Commerce\Data\PaymentAction;
 use Rushing\Commerce\Data\Purchase;
 use Rushing\Commerce\Data\Refund;
 use RuntimeException;
+use Rushing\Commerce\Enums\Cadence;
 use Rushing\Commerce\Enums\PaymentStatus;
 use Throwable;
 
@@ -62,6 +63,11 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
 
     public function pay(Order $order): Payment
     {
+        // coaster-tax 01: refused as the stripe rail refuses it, so a host's fake-rail tests meet the same refusal.
+        if ($order->taxCalculationRef !== null && ($order->hosted !== null || $order->cadence === Cadence::Recurring)) {
+            throw new InvalidArgumentException('A tax calculation is linked to a one-time direct charge only; a hosted leg or a recurring Order cannot carry Order::$taxCalculationRef (coaster-tax 01).');
+        }
+
         self::$orders[] = $order;
 
         // BUY-02 (C-11): a hosted leg is a local confirm page, so the browser leg is exercised with no provider. It is a

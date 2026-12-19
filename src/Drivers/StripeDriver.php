@@ -102,6 +102,12 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
 
     public function pay(Order $order): Payment
     {
+        // coaster-tax 01: a tax calculation is linked to a PaymentIntent only. A hosted leg (Checkout) and a subscription take
+        // no `hooks`, so the tax charged would never be recorded with Stripe: refuse rather than drop it.
+        if ($order->taxCalculationRef !== null && ($order->hosted !== null || $order->cadence === Cadence::Recurring)) {
+            throw new InvalidArgumentException('A tax calculation is linked to a one-time direct charge only; a hosted leg or a recurring Order cannot carry Order::$taxCalculationRef (coaster-tax 01).');
+        }
+
         $merchant = $this->merchants->forOrder($order);
 
         // BUY-02 (C-11): a hosted leg is a Checkout Session the customer completes; the Payment comes back
