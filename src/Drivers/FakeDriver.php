@@ -50,7 +50,7 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
     /** @var list<Throwable|array{status: PaymentStatus, errorCode: string|null}> */
     private static array $script = [];
 
-    /** @var list<Order> Every Order pay() was given, in order, so a host's test can see what it passed (a tax calculation, say). */
+    /** @var list<Order> A copy of every Order pay() was given, in order, so a host's test can see what it passed (a tax calculation, say). */
     private static array $orders = [];
 
     public function name(): string
@@ -68,7 +68,8 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
             throw new InvalidArgumentException('A tax calculation is linked to a one-time direct charge only; a hosted leg or a recurring Order cannot carry Order::$taxCalculationRef (coaster-tax 01).');
         }
 
-        self::$orders[] = $order;
+        // A copy, so a later change to the caller's Order does not rewrite what this rail was given.
+        self::$orders[] = clone $order;
 
         // BUY-02 (C-11): a hosted leg is a local confirm page, so the browser leg is exercised with no provider. It is a
         // redirect even when the Order asked for `embedded`: there is no provider session to mount under the fake.

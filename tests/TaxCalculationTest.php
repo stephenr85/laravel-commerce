@@ -82,6 +82,16 @@ it('records each Order the fake driver is given, its calculation kept', function
     expect(FakeDriver::paidOrders())->toBe([]);
 });
 
+it('keeps the fake driver\'s record as the Order was given, whatever the caller changes afterwards', function () {
+    $order = taxedOrder(offSession: true);
+    app(MoneyIn::class)->place($order, 'fake');
+
+    $order->taxCalculationRef = 'taxcalc_changed';
+
+    expect(FakeDriver::paidOrders()[0]->taxCalculationRef)->toBe('taxcalc_test_1')
+        ->and(FakeDriver::paidOrders()[0])->not->toBe($order);
+});
+
 it('sends the calculation on the split (Http) path too, form-encoded as hooks[inputs][tax][calculation]', function () {
     Http::fake([
         'api.stripe.com/v1/payment_intents' => Http::response([
