@@ -110,7 +110,9 @@ An `Invoice` need not come from a Bill. Beside its metered `BillingLineItem`s it
 
 - **Plain lines.** `InvoiceLine::for($description, $unitPrice, $quantity = 1, $taxCode = null)` is a
   description, a quantity, a unit price and an optional provider tax code. `Invoice::forLines($customer,
-  $lines, $dueDate, $note, $billReference)` builds an Invoice of them, its total the sum of their amounts.
+  $lines, $dueDate, $note, $billReference, $currency)` builds an Invoice of them, its total the sum of
+  their amounts. `$invoice->withLines($lines)` adds plain lines to an Invoice that has metered ones (a
+  Bill's): its total is then the Bill's own total, rounded once as ever, plus the plain lines' amounts.
 - **A due date** (`dueDate`, an instant). Stripe is given it as the invoice's `due_date`; with none, the
   invoice is due in 30 days, as before.
 - **A note** to the Customer (`note`), which is the memo on the Stripe invoice.
@@ -119,24 +121,55 @@ An `Invoice` need not come from a Bill. Beside its metered `BillingLineItem`s it
 `amount` is quantity x unit price in whole minor units, rounded half away from zero, once, on the line
 (1.5 x $0.33 is 50 cents); the arithmetic is on integers, so it is exact. The Invoice total is the sum
 of the line amounts. Stripe's invoice items take only a whole `quantity`, so each plain line is sent as
-its `amount`, with the quantity and unit price in the description (`Consulting (1.5 × 150.00 USD)`):
-Stripe adds up the same integers, and its total is the Invoice's. A line's tax code is recorded on the
-Stripe item; the adapter does not switch automatic tax on, so no tax is added to the total.
+its `amount`, with the quantity and unit price in the description (`Consulting (1.5 × 150.00 USD)`; the
+unit price is written with the currency's own decimal places, so `1500 JPY`). A line's tax code is
+recorded on the Stripe item; the adapter does not switch automatic tax on, so no tax is added to the
+total.
+
+**An Invoice with plain lines must add up, in one currency.** Before a rail writes anything for it, it
+checks that every plain line's `amount` is its quantity x unit price, that every line is in the
+currency of the Invoice's total, and that the total is what the lines come to; the Stripe adapter also
+reads (never writes) a Stripe customer that already exists and requires its currency to be the
+Invoice's. Anything else throws `InvoiceDoesNotAddUp`, on `stripe` and on `fake` alike. The invoice and
+every item are then sent in that one currency, and the item amounts sum to exactly the Invoice's
+recorded total. For a Bill's Invoice with plain lines added, that takes one adjustment: the Bill's
+total was rounded once, while each metered line rounds on its own when sent (three lines of $0.333 are
+33 cents each and $1.00 together), so the difference, a minor unit or so, goes on the largest metered
+line. A difference larger than rounding explains is refused. Metered lines are fractional dollars, so
+a mixed Invoice must be in a two-decimal currency. None of this touches an Invoice with no plain
+lines: it is not checked, and it is sent exactly as before (its metered lines each rounded on their
+own, in the customer's currency).
 
 **Closing an invoice without collecting it.** `InvoiceIssuers::closerForRail()` gives the same rail's
 `InvoiceCloser`: `paidOutside($providerRef)` records a check or cash (Stripe marks the invoice paid and
 moves no money), and `void($providerRef)` voids it. Each returns an `InvoiceRef` with the `status` the
 rail now holds, and throws `InvoiceNotOpen` when the rail refuses (already paid or void, or unknown).
+The ref `paidOutside()` returns says `paidOutside` because the call asked for it and the rail did not
+refuse, not from anything in Stripe's answer.
 The fake rail pays an invoice on issue, so it has nothing to close; set `commerce.fake.invoices` to
 `open` (`COMMERCE_FAKE_INVOICES=open`) and it issues the invoice open, then carries it to paid outside
-or void, refusing what Stripe refuses.
+or void, refusing what Stripe refuses. A close there is one transition per invoice, made under a cache
+lock: of two closes arriving together exactly one is made, and the other gets `InvoiceNotOpen`.
 
 **What the provider reports.** `StripeWebhookTranslator` turns `invoice.paid` into an `InvoiceRef` for
-the host's `InvoiceReconciler::paid()` (`paidOutside` is set when it was marked paid outside Stripe),
-and `invoice.voided` and `invoice.marked_uncollectible` (`invoiceVoided()`, `invoiceUncollectible()`)
+the host's `InvoiceReconciler::paid()`, with `paidOutside` set when the whole invoice was paid outside
+Stripe. That is read from whichever form the event's API version carries: the invoice's
+`paid_out_of_band` flag before 2025-03-31 (Basil), and from Basil on, where that flag is gone,
+`amount_paid_off_stripe` covering the invoice's `amount_due`. An invoice paid partly outside Stripe
+reports `paidOutside: false`, since a Payment on the rail exists for it; `payments`, when the host
+expanded it, is read to the same end, and its absence is tolerated. It also turns
+`invoice.voided` and `invoice.marked_uncollectible` (`invoiceVoided()`, `invoiceUncollectible()`)
 into refs with status `Void` and `Uncollectible` for the host's `InvoiceClosureReconciler`: `voided()`
 and `uncollectible()`. That is a separate contract, so a host that implements only `InvoiceReconciler`
 is unchanged.
+
+**How the Stripe adapter is tested.** Laravel Cashier is not installed in this package, so
+`CashierInvoiceIssuerTest` runs the adapter in a PHP process of its own with a stand-in for Cashier and
+its billable, the real Stripe SDK, and a transport that records each request. That is SDK-level adapter
+parity under a Cashier stand-in: it pins the requests the adapter hands the SDK (for a new customer and
+an existing one, as they were before these additions), not what the installed Cashier does inside its
+own methods, and not Stripe's answers, which are canned by hand in both the pre-Basil and the Basil
+shape.
 
 ## Stored value
 

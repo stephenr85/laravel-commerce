@@ -81,12 +81,56 @@ class StripeWebhookTranslator
 
         $providerRef = $payload['data']['object']['id'] ?? null;
 
-        // `paid_out_of_band`: the merchant marked it paid (a check, cash) and no money moved through Stripe.
         return $providerRef === null ? null : new InvoiceRef(
             providerRef: $providerRef,
             paid: true,
-            paidOutside: ($payload['data']['object']['paid_out_of_band'] ?? false) === true,
+            paidOutside: $this->paidOutsideStripe($payload['data']['object']),
         );
+    }
+
+    /**
+     * Whether a paid invoice was paid wholly outside Stripe (the merchant marked it paid: a check, cash), so that no
+     * money moved through Stripe for it. Read from whichever representation the event's API version carries:
+     *
+     * - before 2025-03-31 (Basil): the invoice's `paid_out_of_band` flag;
+     * - from Basil on, where that flag is gone from the invoice: `amount_paid_off_stripe`, the part of the invoice paid
+     *   outside Stripe. It counts when it covers the invoice (`amount_due`, else `total`; when the payload carries
+     *   neither, a positive amount counts).
+     *
+     * An invoice paid PARTLY outside Stripe (a check for half, a card for the rest) reports `paidOutside: false`: a
+     * Payment on the rail exists for it, and the host finds the rest in the invoice itself. So does a zero invoice.
+     * `payments` is not in a webhook payload unless the host expanded it; when it is there, a paid payment of type
+     * `charge` or `payment_intent` says money moved through Stripe, whatever the amounts say. A payload with none of
+     * these fields reports `false`, as every `invoice.paid` did before.
+     *
+     * @param  array<string, mixed>  $invoice
+     */
+    private function paidOutsideStripe(array $invoice): bool
+    {
+        if (($invoice['paid_out_of_band'] ?? null) === true) {
+            return true;
+        }
+
+        $outside = $invoice['amount_paid_off_stripe'] ?? null;
+
+        if (! is_numeric($outside) || (int) $outside <= 0) {
+            return false;
+        }
+
+        $payments = $invoice['payments']['data'] ?? [];
+
+        foreach (is_array($payments) ? $payments : [] as $payment) {
+            if (is_array($payment)
+                && ($payment['status'] ?? null) === 'paid'
+                && in_array($payment['payment']['type'] ?? null, ['charge', 'payment_intent'], true)
+                && (int) ($payment['amount_paid'] ?? 0) > 0) {
+                return false;
+            }
+        }
+
+        $due = $invoice['amount_due'] ?? $invoice['total'] ?? null;
+
+        return ! is_numeric($due) || (int) $outside >= (int) $due;
     }
 
     /**

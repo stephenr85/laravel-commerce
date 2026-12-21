@@ -45,7 +45,8 @@ return [
     | `invoices` is how the fake rail issues an invoice: `paid` (the default)
     | settles it at once, as it always has; `open` issues it unpaid, as a
     | provider's payable invoice is, until the host marks it paid outside the
-    | rail or voids it (InvoiceCloser).
+    | rail or voids it (InvoiceCloser). In `open` mode the default cache store
+    | keeps each open invoice and must offer locks: a close is made under one.
     |
     */
     'fake' => [

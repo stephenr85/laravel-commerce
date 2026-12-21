@@ -111,7 +111,10 @@ _Avoid_: bill (Bill = the platform's internal cost-metering statement), statemen
 One plain line on an Invoice: a description, a quantity, a unit price and an optional provider tax
 code, for work that is priced rather than metered. The quantity may be fractional (hours), read to
 four decimal places; the line's amount is quantity x unit price in whole minor units, rounded half
-away from zero once, on the line, and an Invoice's total is the sum of its lines' amounts.
+away from zero once, on the line. An Invoice of InvoiceLines totals the sum of their amounts; a
+Bill's Invoice with InvoiceLines added totals the Bill's own total plus them. An Invoice with
+InvoiceLines must add up in one currency (each amount its quantity x unit price, the total what the
+lines come to), or a rail refuses it.
 _Avoid_: LineItem (the checkout line, whole quantities), BillingLineItem (the metered line)
 
 **Issued**:
@@ -121,7 +124,8 @@ _Avoid_: sent, finalized (the provider's step), draft (a draft is the host's alo
 
 **Paid outside**:
 An issued Invoice marked paid with no money moving through the rail (a check, cash). There is no
-Payment on the rail for it.
+Payment on the rail for it. It means the whole Invoice: one paid partly through the rail is not
+paid outside.
 _Avoid_: paid out of band (the provider's field), manual payment, offline payment
 
 **Void**:

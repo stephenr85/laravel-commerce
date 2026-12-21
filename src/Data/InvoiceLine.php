@@ -11,8 +11,11 @@ use Spatie\LaravelData\Data;
  * fractional USD) and from the checkout {@see LineItem} (whole quantities on an Order).
  *
  * The quantity may be fractional (1.5 hours) and is read to four decimal places. `amount` is the line's extended total
- * in whole minor units: quantity x unit price, rounded half away from zero, once, here. An Invoice's total is the sum
- * of its lines' amounts, so no rounding happens after the line and the rail is given each `amount` as it stands.
+ * in whole minor units: quantity x unit price, rounded half away from zero, once, here. An Invoice of plain lines totals
+ * the sum of their amounts, and a Bill's Invoice with plain lines added totals the Bill's own total plus them
+ * ({@see Invoice::withLines()}), so no rounding happens after the line and the rail is given each `amount` as it stands.
+ * A rail refuses an Invoice whose line `amount` is not this product, or whose total is not what its lines come to
+ * ({@see Invoice::chargeableMeteredAmounts()}). Minor units are the currency's own: cents, or whole yen.
  */
 class InvoiceLine extends Data implements SchemaIdentity
 {

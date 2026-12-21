@@ -12,6 +12,12 @@ use Spatie\LaravelData\Data;
  */
 class Money extends Data implements SchemaIdentity
 {
+    /** Stripe's zero-decimal currencies: the amount is in whole units of the currency itself. */
+    private const ZERO_DECIMAL = ['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'];
+
+    /** Stripe's three-decimal currencies. */
+    private const THREE_DECIMAL = ['BHD', 'JOD', 'KWD', 'OMR', 'TND'];
+
     public function __construct(
         public int $minorUnits,
         public string $currency,
@@ -47,6 +53,19 @@ class Money extends Data implements SchemaIdentity
     public function times(int $quantity): self
     {
         return new self($this->minorUnits * $quantity, $this->currency);
+    }
+
+    /**
+     * How many decimal places the currency's major unit has, as Stripe counts its minor units: none for the yen and
+     * the other zero-decimal currencies, three for the dinars, two for the rest.
+     */
+    public function decimals(): int
+    {
+        return match (true) {
+            in_array(strtoupper($this->currency), self::ZERO_DECIMAL, true) => 0,
+            in_array(strtoupper($this->currency), self::THREE_DECIMAL, true) => 3,
+            default => 2,
+        };
     }
 
     public function isZero(): bool

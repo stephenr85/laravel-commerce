@@ -7,6 +7,7 @@ use Rushing\Commerce\Data\Invoice;
 use Rushing\Commerce\Data\InvoiceLine;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Enums\InvoiceStatus;
+use Rushing\Commerce\Exceptions\InvoiceDoesNotAddUp;
 
 it('extends a plain line to whole minor units, rounding half away from zero', function (float $quantity, int $unitMinorUnits, int $expected) {
     expect(InvoiceLine::for('Work', Money::of($unitMinorUnits), $quantity)->amount->minorUnits)->toBe($expected);
@@ -100,3 +101,55 @@ it('round-trips the additions through the data array, and reads a payload writte
         ->and($before->lines)->toBe([])
         ->and($before->note)->toBeNull();
 });
+
+it('adds plain lines to a Bill\'s Invoice, their amounts onto the Bill\'s own total', function () {
+    $bill = new Invoice('inv_1', new Customer('cus_1'), [new BillingLineItem('subscription', 'Base tier', 29.00)], Money::of(2900), billReference: 'bill_42', note: 'Thank you.');
+    $mixed = $bill->withLines([InvoiceLine::for('Setup', Money::of(5000))])->withLines([InvoiceLine::for('Consulting', Money::of(15000), 1.5)]);
+
+    expect($mixed->total->minorUnits)->toBe(2900 + 5000 + 22500)
+        ->and($mixed->lineItems)->toBe($bill->lineItems)
+        ->and(array_map(fn (InvoiceLine $line): string => $line->description, $mixed->lines))->toBe(['Setup', 'Consulting'])
+        ->and($mixed->id)->toBe('inv_1')
+        ->and($mixed->billReference)->toBe('bill_42')
+        ->and($mixed->note)->toBe('Thank you.')
+        // The Bill's Invoice itself is untouched.
+        ->and($bill->total->minorUnits)->toBe(2900)
+        ->and($bill->lines)->toBe([]);
+});
+
+it('refuses to add a plain line in another currency', function () {
+    (new Invoice('inv_1', new Customer('cus_1'), [], Money::zero()))->withLines([InvoiceLine::for('Setup', Money::of(5000, 'EUR'))]);
+})->throws(InvalidArgumentException::class, 'Cannot combine USD with EUR.');
+
+it('charges the metered lines of an Invoice with plain lines so that everything sums to its total', function (array $meteredUsd, array $expected) {
+    $bill = new Invoice(
+        id: 'inv_1',
+        customer: new Customer('cus_1'),
+        lineItems: array_map(fn (float $usd): BillingLineItem => new BillingLineItem('per_token', 'Usage', $usd), $meteredUsd),
+        total: Money::fromUsd(array_sum($meteredUsd)),
+    );
+    $invoice = $bill->withLines([InvoiceLine::for('Setup', Money::of(5000))]);
+
+    expect($invoice->chargeableMeteredAmounts())->toBe($expected)
+        ->and(array_sum($expected) + 5000)->toBe($invoice->total->minorUnits);
+})->with([
+    'lines that are whole cents' => [[29.00, 1.25], [2900, 125]],
+    'a sub-cent line beside a whole one' => [[29.00, 0.004], [2900, 0]],
+    'three thirds that lose a cent: it goes on the first of the largest' => [[0.333, 0.333, 0.333], [34, 33, 33]],
+    'lines that each round up past the total: the largest gives the cent back' => [[0.006, 2.006, 0.006], [1, 200, 1]],
+    'sub-cent lines that are a cent together' => [[0.004, 0.004, 0.004], [1, 0, 0]],
+]);
+
+it('has nothing metered to charge on an Invoice of plain lines that add up', function () {
+    expect(Invoice::forLines(new Customer('cus_1'), [InvoiceLine::for('Consulting', Money::of(15000), 1.5)])->chargeableMeteredAmounts())->toBe([]);
+});
+
+it('refuses a total further from its lines than rounding explains', function () {
+    $invoice = new Invoice('inv_1', new Customer('cus_1'), [new BillingLineItem('subscription', 'Base tier', 29.00)], Money::of(7902), lines: [InvoiceLine::for('Setup', Money::of(5000))]);
+
+    $invoice->chargeableMeteredAmounts();
+})->throws(InvoiceDoesNotAddUp::class, 'Invoice [inv_1] does not add up: its total is 7902 and its lines come to 7900.');
+
+it('knows how many decimal places a currency has', function (string $currency, int $decimals) {
+    expect(Money::of(100, $currency)->decimals())->toBe($decimals);
+})->with([['USD', 2], ['EUR', 2], ['JPY', 0], ['KRW', 0], ['KWD', 3], ['usd', 2]]);

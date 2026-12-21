@@ -12,6 +12,7 @@ use Rushing\Commerce\Data\Invoice;
 use Rushing\Commerce\Data\InvoiceLine;
 use Rushing\Commerce\Data\InvoiceRef;
 use Rushing\Commerce\Enums\InvoiceStatus;
+use Rushing\Commerce\Exceptions\InvoiceDoesNotAddUp;
 use Rushing\Commerce\Exceptions\InvoiceNotOpen;
 use Stripe\Exception\InvalidRequestException;
 use Stripe\Invoice as StripeInvoice;
@@ -25,13 +26,18 @@ use Stripe\Invoice as StripeInvoice;
  * Bill back to un-invoiced and a retry issues again. Every create therefore carries an Idempotency-Key derived from the
  * Bill (`broker-bill-{bill}-customer`, `-invoice`, `-item-{n}`, `-send`), so within Stripe's 24-hour key window a retry gets the SAME
  * items and invoice back instead of a second invoice; the invoice also carries `metadata.bill_id`. Cashier's `tab()` and
- * `invoice()` take no request options, so the adapter makes the calls on Cashier's Stripe client itself (the parity
- * recording pins them). Unlike Cashier's tab() then invoice(), the invoice is created first and the lines attached to it,
+ * `invoice()` take no request options, so the adapter makes the calls on Cashier's Stripe client itself (pinned
+ * at the SDK, under a Cashier stand-in: CashierInvoiceIssuerTest). Unlike Cashier's tab() then invoice(), the invoice is created first and the lines attached to it,
  * so only this Bill's lines are ever on it.
  *
  * modelcity-clients 18, each additive: the Invoice's own due date in place of the 30 days, its plain lines after the
  * metered ones, its note as Stripe's memo, and the {@see InvoiceCloser} half (paid outside Stripe, void). An Invoice
  * carrying none of them makes exactly the requests it made before (CashierInvoiceIssuerTest pins them).
+ *
+ * An Invoice WITH plain lines is held to more, before anything is written for it: its lines, currency and total must
+ * agree ({@see Invoice::chargeableMeteredAmounts()}), and a Stripe customer that already has a currency must have the
+ * Invoice's. The invoice and every item then go up in the Invoice's one currency, and the item amounts sum to exactly
+ * the Invoice's total. Otherwise it throws {@see InvoiceDoesNotAddUp} with no request made beyond reading the customer.
  */
 class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
 {
@@ -43,6 +49,11 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
     {
         $account = $this->billables->forCustomer($invoice->customer);
         $key = 'broker-bill-'.($invoice->billReference ?? $invoice->id);
+
+        // Only an Invoice with plain lines: what each metered line is charged so that everything sums to the Invoice's
+        // total, and the one currency of it all. Both refuse here, before any write (the customer is only read).
+        $meteredAmounts = $invoice->lines === [] ? null : $invoice->chargeableMeteredAmounts();
+        $lineCurrency = $invoice->lines === [] ? null : $this->currencyFor($invoice, $account);
 
         // Keyed too: the account's stripe_id is saved inside the caller's own database transaction, so a rollback
         // erases it and the retry creates the customer again. The key returns the SAME customer, so the replayed item
@@ -65,7 +76,7 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
         $stripeInvoice = $stripe->invoices->create([
             'automatic_tax' => array_filter(['enabled' => Cashier::$calculatesTaxes]),
             'customer' => $account->stripe_id,
-            'currency' => $account->asStripeCustomer()->currency ?? config('cashier.currency'),
+            'currency' => $lineCurrency ?? $account->asStripeCustomer()->currency ?? config('cashier.currency'),
             'pending_invoice_items_behavior' => 'exclude',
             'collection_method' => 'send_invoice',
             // The Invoice's own due date when it carries one (Stripe takes one of the two, never both); else the
@@ -84,9 +95,9 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
             // The label is the caller's (BrokerInvoicer keeps its old `description ?? component_type ?? 'Usage'`).
             $stripe->invoiceItems->create([
                 'customer' => $account->stripe_id,
-                'currency' => $account->preferredCurrency(),
+                'currency' => $lineCurrency ?? $account->preferredCurrency(),
                 'description' => $item->description,
-                'amount' => (int) round($item->amountUsd * 100),
+                'amount' => $meteredAmounts[$n] ?? (int) round($item->amountUsd * 100),
                 'invoice' => $stripeInvoice->id,
             ], ['idempotency_key' => "{$key}-item-{$n}"]);
         }
@@ -95,12 +106,13 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
         // the requests it always made. Each goes up as its `amount`, the whole minor units InvoiceLine already rounded
         // to: Stripe's `quantity` is a whole number, so a quantity x unit price sent as such could not carry 1.5 hours,
         // and letting Stripe multiply could round differently from us. The quantity and unit price ride in the
-        // description instead, and Stripe's total is the sum of the same integers ours is.
+        // description instead. The amounts were checked above against the Invoice's total, so with the metered items
+        // Stripe is sent integers that sum to exactly that total (automatic tax is off: Stripe adds nothing).
         foreach (array_values($invoice->lines) as $n => $line) {
             /** @var InvoiceLine $line */
             $stripe->invoiceItems->create([
                 'customer' => $account->stripe_id,
-                'currency' => strtolower($line->amount->currency),
+                'currency' => $lineCurrency,
                 'description' => $this->describe($line),
                 'amount' => $line->amount->minorUnits,
                 'invoice' => $stripeInvoice->id,
@@ -118,10 +130,14 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
     /**
      * Paid outside Stripe (a check, cash): Stripe marks the invoice paid and moves no money. It then sends its usual
      * `invoice.paid`, which {@see StripeWebhookTranslator::invoicePaid()} reports with `paidOutside` set.
+     *
+     * The ref says `paidOutside` because this call asked for it and Stripe did not refuse, not because of anything in
+     * the answer: `paid_out_of_band` is still the request parameter, but from API version 2025-03-31 (Basil) the
+     * invoice Stripe returns no longer carries a field of that name.
      */
     public function paidOutside(string $providerRef): InvoiceRef
     {
-        return $this->close($providerRef, 'mark paid outside', fn (): StripeInvoice => Cashier::stripe()->invoices->pay($providerRef, ['paid_out_of_band' => true]));
+        return $this->close($providerRef, 'mark paid outside', fn (): StripeInvoice => Cashier::stripe()->invoices->pay($providerRef, ['paid_out_of_band' => true]), paidOutside: true);
     }
 
     /** Void the invoice in Stripe, which then sends `invoice.voided` ({@see StripeWebhookTranslator::invoiceVoided()}). */
@@ -138,7 +154,7 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
      *
      * @param  Closure(): StripeInvoice  $request
      */
-    private function close(string $providerRef, string $what, Closure $request): InvoiceRef
+    private function close(string $providerRef, string $what, Closure $request, bool $paidOutside = false): InvoiceRef
     {
         try {
             $stripeInvoice = $request();
@@ -154,19 +170,40 @@ class CashierInvoiceIssuer implements InvoiceCloser, InvoiceIssuer
             paid: $status === InvoiceStatus::Paid,
             billReference: $billReference === null ? null : (string) $billReference,
             status: $status,
-            paidOutside: ($stripeInvoice->paid_out_of_band ?? false) === true,
+            paidOutside: $paidOutside && $status === InvoiceStatus::Paid,
         );
     }
 
-    /** The line as Stripe prints it: its description, and the quantity and unit price when it is not a single unit. */
+    /**
+     * The one currency of an Invoice with plain lines, as Stripe spells it. A Stripe customer is fixed to the currency
+     * of its first invoice, so a customer that already has one must have the Invoice's: read (never written) before
+     * anything else is sent, and refused when it differs. A billable with no Stripe customer yet has none to differ.
+     */
+    private function currencyFor(Invoice $invoice, mixed $account): string
+    {
+        $currency = strtolower($invoice->total->currency);
+        $held = $account->stripe_id === null ? null : $account->asStripeCustomer()->currency;
+
+        if ($held !== null && strtolower((string) $held) !== $currency) {
+            throw InvoiceDoesNotAddUp::because($invoice->id, 'it is in '.strtoupper($currency).' and the Stripe customer is billed in '.strtoupper((string) $held).'.');
+        }
+
+        return $currency;
+    }
+
+    /**
+     * The line as Stripe prints it: its description, and the quantity and unit price when it is not a single unit. The
+     * unit price is written in the currency's major unit with that currency's decimal places (150.00 USD, 1500 JPY).
+     */
     private function describe(InvoiceLine $line): string
     {
         if ($line->quantity === 1.0) {
             return $line->description;
         }
 
+        $decimals = $line->unitPrice->decimals();
         $quantity = rtrim(rtrim(number_format($line->quantity, 4, '.', ''), '0'), '.');
-        $unitPrice = number_format($line->unitPrice->minorUnits / 100, 2, '.', '').' '.$line->unitPrice->currency;
+        $unitPrice = number_format($line->unitPrice->minorUnits / 10 ** $decimals, $decimals, '.', '').' '.$line->unitPrice->currency;
 
         return "{$line->description} ({$quantity} × {$unitPrice})";
     }

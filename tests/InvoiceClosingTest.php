@@ -1,5 +1,7 @@
 <?php
 
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Support\Facades\Cache;
 use Rushing\Commerce\Contracts\InvoiceCloser;
 use Rushing\Commerce\Contracts\InvoiceClosureReconciler;
 use Rushing\Commerce\Contracts\InvoiceReconciler;
@@ -10,6 +12,7 @@ use Rushing\Commerce\Data\InvoiceRef;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Enums\InvoiceStatus;
 use Rushing\Commerce\Exceptions\FakeDriverInProduction;
+use Rushing\Commerce\Exceptions\InvoiceDoesNotAddUp;
 use Rushing\Commerce\Exceptions\InvoiceNotOpen;
 use Rushing\Commerce\Exceptions\MoneyInUnavailable;
 use Rushing\Commerce\InvoiceIssuers;
@@ -117,6 +120,92 @@ it('carries a fake invoice from issued to void', function () {
         ->and(fn () => $closer->paidOutside($issued->providerRef))->toThrow(InvoiceNotOpen::class, 'already void');
 });
 
+it('lets exactly one of two closes that arrive together win', function (string $first, string $second, InvoiceStatus $held) {
+    // A cache store that lets a competitor in at the worst moment: just after the first close has read the invoice as
+    // open, and before it has written anything. Without the lock both would read "open" and both would close.
+    $store = new class extends ArrayStore
+    {
+        public ?Closure $afterRead = null;
+
+        public function get($key)
+        {
+            $value = parent::get($key);
+
+            if ($this->afterRead !== null && str_starts_with($key, 'commerce:fake:invoice:')) {
+                [$competitor, $this->afterRead] = [$this->afterRead, null];
+                $competitor();
+            }
+
+            return $value;
+        }
+    };
+    Cache::extend('interleaved', fn () => Cache::repository($store));
+    config()->set('cache.stores.interleaved', ['driver' => 'interleaved']);
+    config()->set('cache.default', 'interleaved');
+    config()->set('commerce.fake.invoices', 'open');
+
+    $closer = new FakeInvoiceIssuer;
+    $issued = $closer->issue(plainInvoice());
+
+    $competitor = null;
+    $store->afterRead = function () use ($closer, $issued, $second, &$competitor) {
+        try {
+            $competitor = $closer->{$second}($issued->providerRef);
+        } catch (InvoiceNotOpen $e) {
+            $competitor = $e;
+        }
+    };
+
+    $winner = $closer->{$first}($issued->providerRef);
+
+    expect($winner->status)->toBe($held)
+        ->and($competitor)->toBeInstanceOf(InvoiceNotOpen::class)
+        ->and($competitor->getMessage())->toContain('another close of it is under way')
+        // What the rail holds is the winner's close, and it is closed for good.
+        ->and($store->get('commerce:fake:invoice:'.$issued->providerRef)['status'])->toBe($held->value)
+        ->and(fn () => $closer->{$second}($issued->providerRef))->toThrow(InvoiceNotOpen::class, "already {$held->value}");
+})->with([
+    'paid outside first, void arriving' => ['paidOutside', 'void', InvoiceStatus::Paid],
+    'void first, paid outside arriving' => ['void', 'paidOutside', InvoiceStatus::Void],
+    'the same close twice' => ['paidOutside', 'paidOutside', InvoiceStatus::Paid],
+]);
+
+it('does not report a fake invoice issued or closed that the cache store did not keep', function () {
+    $store = new class extends ArrayStore
+    {
+        public bool $refuses = false;
+
+        public function forever($key, $value)
+        {
+            return $this->refuses ? false : parent::forever($key, $value);
+        }
+    };
+    Cache::extend('refusing', fn () => Cache::repository($store));
+    config()->set('cache.stores.refusing', ['driver' => 'refusing']);
+    config()->set('cache.default', 'refusing');
+    config()->set('commerce.fake.invoices', 'open');
+
+    $fake = new FakeInvoiceIssuer;
+    $issued = $fake->issue(plainInvoice());
+    $store->refuses = true;
+
+    expect(fn () => $fake->void($issued->providerRef))->toThrow(RuntimeException::class, 'the cache store refused the write')
+        ->and(fn () => $fake->issue(plainInvoice()))->toThrow(RuntimeException::class, 'the cache store refused the write');
+
+    // Still open, and the lock was let go: the close goes through once the store takes writes again.
+    $store->refuses = false;
+
+    expect($fake->void($issued->providerRef)->status)->toBe(InvoiceStatus::Void);
+});
+
+it('refuses on the fake rail, as on Stripe, an Invoice with plain lines that does not add up', function (string $mode) {
+    config()->set('commerce.fake.invoices', $mode);
+    $invoice = plainInvoice();
+    $invoice->total = Money::of(1);
+
+    expect(fn () => (new FakeInvoiceIssuer)->issue($invoice))->toThrow(InvoiceDoesNotAddUp::class, 'its total is 1 and its lines come to 22500');
+})->with(['paid', 'open']);
+
 it('refuses to close an invoice the fake rail never issued', function () {
     config()->set('commerce.fake.invoices', 'open');
 
@@ -200,6 +289,34 @@ it('says when a paid invoice was paid outside Stripe, and otherwise reports invo
         ->and($outside->paidOutside)->toBeTrue()
         ->and($outside->status)->toBe(InvoiceStatus::Paid);
 });
+
+it('reads paid outside Stripe from an invoice.paid of either API version', function (array $invoice, bool $paidOutside) {
+    $ref = (new StripeWebhookTranslator)->invoicePaid(['type' => 'invoice.paid', 'data' => ['object' => ['id' => 'in_1', 'object' => 'invoice', 'status' => 'paid'] + $invoice]]);
+
+    expect($ref->paidOutside)->toBe($paidOutside)
+        ->and($ref->paid)->toBeTrue()
+        ->and($ref->status)->toBe(InvoiceStatus::Paid);
+})->with([
+    // Before 2025-03-31 (Basil): the invoice carries the flag.
+    'legacy: marked paid out of band' => [['amount_due' => 7900, 'amount_paid' => 7900, 'paid' => true, 'paid_out_of_band' => true], true],
+    'legacy: paid through Stripe' => [['amount_due' => 7900, 'amount_paid' => 7900, 'paid' => true, 'paid_out_of_band' => false, 'charge' => 'ch_1'], false],
+    // Basil and later: no flag; the amount paid outside Stripe, and `payments` only when the host expanded it.
+    'current: all of it paid outside Stripe' => [['amount_due' => 7900, 'amount_paid' => 7900, 'amount_paid_off_stripe' => 7900, 'amount_remaining' => 0], true],
+    'current: paid through Stripe' => [['amount_due' => 7900, 'amount_paid' => 7900, 'amount_paid_off_stripe' => 0, 'amount_remaining' => 0], false],
+    'current: paid through Stripe, the amount null' => [['amount_due' => 7900, 'amount_paid' => 7900, 'amount_paid_off_stripe' => null], false],
+    'current: partly outside Stripe reports false' => [['amount_due' => 7900, 'amount_paid' => 7900, 'amount_paid_off_stripe' => 4000, 'amount_remaining' => 0], false],
+    'current: outside, with only the total to compare' => [['total' => 7900, 'amount_paid_off_stripe' => 7900], true],
+    'current: outside, with nothing to compare' => [['amount_paid_off_stripe' => 7900], true],
+    'current: a zero invoice' => [['amount_due' => 0, 'amount_paid' => 0, 'amount_paid_off_stripe' => 0], false],
+    'current: payments expanded, none through Stripe' => [['amount_due' => 7900, 'amount_paid_off_stripe' => 7900, 'payments' => ['object' => 'list', 'data' => [
+        ['id' => 'inpay_1', 'object' => 'invoice_payment', 'status' => 'canceled', 'amount_paid' => null, 'payment' => ['type' => 'payment_intent', 'payment_intent' => 'pi_1']],
+    ]]], true],
+    'current: payments expanded, one through Stripe' => [['amount_due' => 7900, 'amount_paid_off_stripe' => 7900, 'payments' => ['object' => 'list', 'data' => [
+        ['id' => 'inpay_1', 'object' => 'invoice_payment', 'status' => 'paid', 'amount_paid' => 3900, 'payment' => ['type' => 'payment_intent', 'payment_intent' => 'pi_1']],
+    ]]], false],
+    'current: payments present and not a list' => [['amount_due' => 7900, 'amount_paid_off_stripe' => 7900, 'payments' => null], true],
+    'current: payments an unexpanded list of ids' => [['amount_due' => 7900, 'amount_paid_off_stripe' => 7900, 'payments' => ['object' => 'list', 'data' => ['inpay_1']]], true],
+]);
 
 it('hands each translated event to the host\'s reconciler', function () {
     $translator = new StripeWebhookTranslator;

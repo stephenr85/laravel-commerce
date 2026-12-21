@@ -24,7 +24,8 @@ class InvoiceRef extends Data implements SchemaIdentity
         // Where the invoice stands on the rail. Never null once built: left out, it is read from `paid` (Paid or Open),
         // which is all a ref said before version 2.
         public ?InvoiceStatus $status = null,
-        // Paid with no money moving through the rail (a check, cash): there is no Payment on the rail to look for.
+        // Paid with no money moving through the rail (a check, cash): there is no Payment on the rail to look for. Set
+        // only when the WHOLE invoice was paid so; one paid partly outside the rail has a Payment on it and says false.
         public bool $paidOutside = false,
     ) {
         $this->status ??= $paid ? InvoiceStatus::Paid : InvoiceStatus::Open;

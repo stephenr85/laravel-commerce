@@ -14,7 +14,7 @@ use Rushing\Commerce\Exceptions\InvoiceNotOpen;
  */
 interface InvoiceCloser
 {
-    /** Mark the invoice paid with no money moving through the rail. */
+    /** Mark the invoice paid with no money moving through the rail. The returned ref says `paidOutside`. */
     public function paidOutside(string $providerRef): InvoiceRef;
 
     /** Void the invoice: nothing is owed on it any more. */

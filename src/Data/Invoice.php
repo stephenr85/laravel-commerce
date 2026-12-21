@@ -5,6 +5,7 @@ namespace Rushing\Commerce\Data;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Str;
 use Rushing\Commerce\Enums\InvoiceStatus;
+use Rushing\Commerce\Exceptions\InvoiceDoesNotAddUp;
 use Schemastud\DataSchemas\Contracts\SchemaIdentity;
 use Spatie\LaravelData\Attributes\DataCollectionOf;
 use Spatie\LaravelData\Data;
@@ -17,7 +18,10 @@ use Spatie\LaravelData\Data;
  * pricing/rollup math; the Invoice never recomputes it.
  *
  * An Invoice with no Bill behind it ({@see forLines()}) carries plain {@see InvoiceLine}s
- * instead, and any Invoice may carry a due date and a note to the customer.
+ * instead, and any Invoice may carry a due date and a note to the customer. A Bill's Invoice
+ * takes plain lines through {@see withLines()}, which adds their amounts to the Bill's total.
+ * Whenever an Invoice carries plain lines, its lines, currency and total must agree
+ * ({@see chargeableMeteredAmounts()}); a rail refuses one that does not.
  */
 class Invoice extends Data implements SchemaIdentity
 {
@@ -84,6 +88,95 @@ class Invoice extends Data implements SchemaIdentity
             lines: array_values($lines),
             note: $note,
         );
+    }
+
+    /**
+     * This Invoice with plain lines added after any it has, and their amounts added to its total. For a Bill's Invoice
+     * the total stays the Bill's own, rounded once (ADR-0002), plus the whole minor units of each plain line: nothing
+     * is recomputed from the metered lines. Throws when a line is in another currency than the total.
+     *
+     * @param  array<int, InvoiceLine>  $lines
+     */
+    public function withLines(array $lines): self
+    {
+        return new self(
+            id: $this->id,
+            customer: $this->customer,
+            lineItems: $this->lineItems,
+            total: array_reduce($lines, fn (Money $sum, InvoiceLine $line): Money => $sum->plus($line->amount), $this->total),
+            status: $this->status,
+            billReference: $this->billReference,
+            dueDate: $this->dueDate,
+            lines: [...array_values($this->lines), ...array_values($lines)],
+            note: $this->note,
+        );
+    }
+
+    /**
+     * For an Invoice with plain lines: the whole minor units to charge for each metered `lineItem`, in order, such that
+     * they and the plain lines' amounts sum to exactly `total`. Checks, and throws {@see InvoiceDoesNotAddUp} unless:
+     *
+     * - every plain line's unit price and amount are in the total's currency;
+     * - every plain line's amount is its quantity x unit price ({@see InvoiceLine::extend()});
+     * - with no metered lines, the total is the sum of the plain amounts;
+     * - with metered lines, the currency has two decimal places (their amounts are fractional dollars) and what is left
+     *   of the total after the plain amounts is the metered lines' sum, to within the rounding below.
+     *
+     * The metered part of the total was rounded once, on the Bill's total (ADR-0002), while each metered line rounds on
+     * its own when it is sent, so the two can differ by a minor unit or so (three lines of $0.333 are 33 cents each,
+     * and $1.00 together). The difference, never more than half a minor unit a line plus the total's own half, goes on
+     * the largest metered line (the first of equals), so the rail is sent exactly the recorded total. A larger
+     * difference is not rounding and is refused.
+     *
+     * An Invoice with no plain lines is not this method's business: a rail sends its metered lines as it always has.
+     *
+     * @return list<int>
+     */
+    public function chargeableMeteredAmounts(): array
+    {
+        $currency = strtoupper($this->total->currency);
+        $plain = 0;
+
+        foreach (array_values($this->lines) as $n => $line) {
+            if (strtoupper($line->unitPrice->currency) !== $currency || strtoupper($line->amount->currency) !== $currency) {
+                throw InvoiceDoesNotAddUp::because($this->id, "line {$n} [{$line->description}] is priced in {$line->unitPrice->currency} and amounts to {$line->amount->currency}, on an invoice in {$currency}.");
+            }
+
+            $extended = InvoiceLine::extend($line->unitPrice, $line->quantity)->minorUnits;
+
+            if ($line->amount->minorUnits !== $extended) {
+                throw InvoiceDoesNotAddUp::because($this->id, "line {$n} [{$line->description}] says {$line->amount->minorUnits}, and its quantity x unit price is {$extended}.");
+            }
+
+            $plain += $extended;
+        }
+
+        $metered = array_map(fn (BillingLineItem $item): int => (int) round($item->amountUsd * 100), array_values($this->lineItems));
+        $residual = $this->total->minorUnits - $plain - array_sum($metered);
+
+        if ($metered === []) {
+            if ($residual !== 0) {
+                throw InvoiceDoesNotAddUp::because($this->id, "its total is {$this->total->minorUnits} and its lines come to {$plain}.");
+            }
+
+            return [];
+        }
+
+        if ($this->total->decimals() !== 2) {
+            throw InvoiceDoesNotAddUp::because($this->id, "metered lines are fractional dollars and cannot be charged in {$currency}.");
+        }
+
+        if (abs($residual) > intdiv(count($metered) + 1, 2)) {
+            $sum = $plain + array_sum($metered);
+
+            throw InvoiceDoesNotAddUp::because($this->id, "its total is {$this->total->minorUnits} and its lines come to {$sum}.");
+        }
+
+        if ($residual !== 0) {
+            $metered[array_search(max($metered), $metered, true)] += $residual;
+        }
+
+        return $metered;
     }
 
     public function withStatus(InvoiceStatus $status): self
