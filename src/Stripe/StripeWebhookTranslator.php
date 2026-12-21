@@ -3,7 +3,12 @@
 namespace Rushing\Commerce\Stripe;
 
 use Illuminate\Support\Str;
+use Rushing\Commerce\Data\BillingAddress;
+use Rushing\Commerce\Data\ChargeRefund;
+use Rushing\Commerce\Data\CustomerDetails;
 use Rushing\Commerce\Data\Dispute;
+use Rushing\Commerce\Data\InvoicePayment;
+use Rushing\Commerce\Data\InvoicePaymentFailure;
 use Rushing\Commerce\Data\InvoiceRef;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Data\Payment;
@@ -69,22 +74,33 @@ class StripeWebhookTranslator
     }
 
     /**
-     * `invoice.paid` → neutral {@see InvoiceRef}, or null otherwise.
+     * `invoice.paid` → neutral {@see InvoiceRef}, or null otherwise. `billReference` is the invoice's `bill_id` metadata,
+     * as on a closed invoice ({@see invoiceClosed()}): a host can recover an issue whose own write failed after Stripe
+     * sent the invoice.
+     *
+     * `$payments`, when given, is the invoice's paid payments as {@see StripeInvoicePayments::paid()} read them, and
+     * decides `paidOutside`: on API 2025-03-31 and later the event itself carries nothing that tells a check marked in
+     * Stripe's dashboard from a card (stripe-reconciling 01, found in the sandbox on 2026-12-16).
      *
      * @param  array<string, mixed>  $payload
+     * @param  list<InvoicePayment>  $payments
      */
-    public function invoicePaid(array $payload): ?InvoiceRef
+    public function invoicePaid(array $payload, array $payments = []): ?InvoiceRef
     {
         if (($payload['type'] ?? null) !== 'invoice.paid') {
             return null;
         }
 
-        $providerRef = $payload['data']['object']['id'] ?? null;
+        $object = $payload['data']['object'] ?? [];
+        $providerRef = $object['id'] ?? null;
 
         return $providerRef === null ? null : new InvoiceRef(
             providerRef: $providerRef,
             paid: true,
-            paidOutside: $this->paidOutsideStripe($payload['data']['object']),
+            billReference: $this->billReference($object),
+            paidOutside: $payments === []
+                ? $this->paidOutsideStripe($object)
+                : array_filter($payments, fn (InvoicePayment $payment): bool => ! $payment->paidOutside) === [],
         );
     }
 
@@ -95,7 +111,9 @@ class StripeWebhookTranslator
      * - before 2025-03-31 (Basil): the invoice's `paid_out_of_band` flag;
      * - from Basil on, where that flag is gone from the invoice: `amount_paid_off_stripe`, the part of the invoice paid
      *   outside Stripe. It counts when it covers the invoice (`amount_due`, else `total`; when the payload carries
-     *   neither, a positive amount counts).
+     *   neither, a positive amount counts);
+     * - on 2026-12-16 neither field is in the event (read in the sandbox): an outside payment is a `payment_record` among
+     *   the invoice's `payments`. Every paid payment being one says the whole invoice was paid outside.
      *
      * An invoice paid PARTLY outside Stripe (a check for half, a card for the rest) reports `paidOutside: false`: a
      * Payment on the rail exists for it, and the host finds the rest in the invoice itself. So does a zero invoice.
@@ -109,6 +127,15 @@ class StripeWebhookTranslator
     {
         if (($invoice['paid_out_of_band'] ?? null) === true) {
             return true;
+        }
+
+        $paid = array_values(array_filter(
+            is_array($invoice['payments']['data'] ?? null) ? $invoice['payments']['data'] : [],
+            fn (mixed $payment): bool => is_array($payment) && ($payment['status'] ?? null) === 'paid',
+        ));
+
+        if (! isset($invoice['amount_paid_off_stripe']) && $paid !== []) {
+            return array_filter($paid, fn (array $payment): bool => ($payment['payment']['type'] ?? null) !== 'payment_record') === [];
         }
 
         $outside = $invoice['amount_paid_off_stripe'] ?? null;
@@ -167,14 +194,209 @@ class StripeWebhookTranslator
         }
 
         $object = $payload['data']['object'] ?? [];
-        $billReference = $object['metadata']['bill_id'] ?? null;
 
         return ! is_string($object['id'] ?? null) ? null : new InvoiceRef(
             providerRef: $object['id'],
             paid: false,
-            billReference: is_string($billReference) && $billReference !== '' ? $billReference : null,
+            billReference: $this->billReference($object),
             status: $status,
         );
+    }
+
+    /**
+     * The `bill_id` CashierInvoiceIssuer wrote into an invoice's metadata (the Invoice's billReference, or its id when it
+     * had none); null on an invoice this engine did not issue.
+     *
+     * @param  array<string, mixed>  $invoice
+     */
+    private function billReference(array $invoice): ?string
+    {
+        $billReference = $invoice['metadata']['bill_id'] ?? null;
+
+        return is_string($billReference) && $billReference !== '' ? $billReference : null;
+    }
+
+    /**
+     * `invoice.payment_failed` → an {@see InvoicePaymentFailure}: an attempt to collect the invoice failed, and it is
+     * still owed. Null for any other event or an invoice without an id.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function invoicePaymentFailed(array $payload): ?InvoicePaymentFailure
+    {
+        if (($payload['type'] ?? null) !== 'invoice.payment_failed') {
+            return null;
+        }
+
+        $object = $payload['data']['object'] ?? [];
+
+        if (! is_string($object['id'] ?? null)) {
+            return null;
+        }
+
+        $customer = $object['customer'] ?? null;
+
+        return new InvoicePaymentFailure(
+            invoiceRef: $object['id'],
+            amountDue: Money::of((int) ($object['amount_remaining'] ?? $object['amount_due'] ?? 0), (string) ($object['currency'] ?? 'usd')),
+            attemptCount: (int) ($object['attempt_count'] ?? 0),
+            billReference: $this->billReference($object),
+            nextAttemptAt: is_numeric($object['next_payment_attempt'] ?? null) ? (int) $object['next_payment_attempt'] : null,
+            customerRef: is_string($customer) ? $customer : (is_string($customer['id'] ?? null) ? $customer['id'] : null),
+            rail: 'stripe',
+        );
+    }
+
+    /**
+     * `invoice_payment.paid` → the {@see InvoicePayment} it reports; null otherwise. Its payment is named, not expanded,
+     * so it carries no charge or fee: {@see StripeInvoicePayments::paid()} reads those.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function invoicePaymentPaid(array $payload): ?InvoicePayment
+    {
+        if (($payload['type'] ?? null) !== 'invoice_payment.paid') {
+            return null;
+        }
+
+        $object = $payload['data']['object'] ?? null;
+
+        return is_array($object) ? $this->invoicePayment($object) : null;
+    }
+
+    /**
+     * One paid `invoice_payment` object → an {@see InvoicePayment}; null when it is not paid or names no invoice. Its
+     * `payment` is of one of three types:
+     *
+     * - `payment_intent`: paid on Stripe. When the intent is expanded to `latest_charge.balance_transaction`, the charge
+     *   and Stripe's fee are read from it; named only, the intent alone is;
+     * - `charge`: paid on Stripe by a charge with no intent (an older integration), its fee read when expanded;
+     * - `payment_record`: recorded as paid outside Stripe (marked paid out of band, a check). No charge, no fee.
+     *
+     * @param  array<string, mixed>  $object
+     */
+    public function invoicePayment(array $object): ?InvoicePayment
+    {
+        $invoice = $object['invoice'] ?? null;
+        $invoice = is_array($invoice) ? ($invoice['id'] ?? null) : $invoice;
+
+        if (($object['status'] ?? null) !== 'paid' || ! is_string($object['id'] ?? null) || ! is_string($invoice)) {
+            return null;
+        }
+
+        $payment = is_array($object['payment'] ?? null) ? $object['payment'] : [];
+        $type = $payment['type'] ?? null;
+        $amount = Money::of((int) ($object['amount_paid'] ?? 0), (string) ($object['currency'] ?? 'usd'));
+
+        if ($type === 'payment_record') {
+            return new InvoicePayment(
+                invoiceRef: $invoice,
+                providerRef: $object['id'],
+                amount: $amount,
+                paidOutside: true,
+                paymentRecordRef: self::ref($payment['payment_record'] ?? null),
+                rail: 'stripe',
+            );
+        }
+
+        $intent = $type === 'payment_intent' ? ($payment['payment_intent'] ?? null) : null;
+        $charge = $type === 'charge' ? ($payment['charge'] ?? null) : (is_array($intent) ? ($intent['latest_charge'] ?? null) : null);
+        $transaction = is_array($charge) ? ($charge['balance_transaction'] ?? null) : null;
+
+        return new InvoicePayment(
+            invoiceRef: $invoice,
+            providerRef: $object['id'],
+            amount: $amount,
+            paymentIntentRef: self::ref($intent) ?? (is_array($charge) ? self::ref($charge['payment_intent'] ?? null) : null),
+            chargeRef: self::ref($charge),
+            fee: is_array($transaction) && is_numeric($transaction['fee'] ?? null)
+                ? Money::of((int) $transaction['fee'], (string) ($transaction['currency'] ?? $object['currency'] ?? 'usd'))
+                : null,
+            rail: 'stripe',
+        );
+    }
+
+    /**
+     * `charge.refunded` → a {@see ChargeRefund}: the charge, what it was for, and what of it is refunded so far. Null for
+     * any other event or a charge without an id or amount.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function chargeRefunded(array $payload): ?ChargeRefund
+    {
+        if (($payload['type'] ?? null) !== 'charge.refunded') {
+            return null;
+        }
+
+        $object = $payload['data']['object'] ?? [];
+
+        if (! is_string($object['id'] ?? null) || ! is_numeric($object['amount'] ?? null)) {
+            return null;
+        }
+
+        $currency = (string) ($object['currency'] ?? 'usd');
+
+        return new ChargeRefund(
+            chargeRef: $object['id'],
+            amount: Money::of((int) $object['amount'], $currency),
+            refunded: Money::of((int) ($object['amount_refunded'] ?? 0), $currency),
+            fullyRefunded: ($object['refunded'] ?? false) === true,
+            paymentIntentRef: self::ref($object['payment_intent'] ?? null),
+            rail: 'stripe',
+        );
+    }
+
+    /**
+     * `customer.updated` → the customer's {@see CustomerDetails} as Stripe now holds them, with the fields that changed
+     * (the event's `previous_attributes`). Null for any other event or a customer without an id.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function customerUpdated(array $payload): ?CustomerDetails
+    {
+        if (($payload['type'] ?? null) !== 'customer.updated') {
+            return null;
+        }
+
+        $object = $payload['data']['object'] ?? [];
+
+        if (! is_string($object['id'] ?? null)) {
+            return null;
+        }
+
+        $address = is_array($object['address'] ?? null) ? $object['address'] : null;
+        $string = fn (mixed $value): ?string => is_string($value) && $value !== '' ? $value : null;
+
+        return new CustomerDetails(
+            providerRef: $object['id'],
+            name: $string($object['name'] ?? null),
+            email: $string($object['email'] ?? null),
+            phone: $string($object['phone'] ?? null),
+            address: $address === null ? null : new BillingAddress(
+                line1: $string($address['line1'] ?? null),
+                line2: $string($address['line2'] ?? null),
+                city: $string($address['city'] ?? null),
+                state: $string($address['state'] ?? null),
+                postalCode: $string($address['postal_code'] ?? null),
+                country: $string($address['country'] ?? null),
+            ),
+            metadata: array_map(strval(...), array_filter(
+                is_array($object['metadata'] ?? null) ? $object['metadata'] : [],
+                fn (mixed $value): bool => is_scalar($value),
+            )),
+            changed: array_values(array_map(strval(...), array_keys(
+                is_array($payload['data']['previous_attributes'] ?? null) ? $payload['data']['previous_attributes'] : [],
+            ))),
+            rail: 'stripe',
+        );
+    }
+
+    /** A Stripe reference, named or expanded: the id either way, null when neither. */
+    private static function ref(mixed $value): ?string
+    {
+        $id = is_array($value) ? ($value['id'] ?? null) : $value;
+
+        return is_string($id) && $id !== '' ? $id : null;
     }
 
     /**

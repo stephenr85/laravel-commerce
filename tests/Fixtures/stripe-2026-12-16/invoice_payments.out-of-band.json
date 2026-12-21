@@ -1,0 +1,47 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "inpay_1UpC5NEcqVrSAcmSWCAb6kp4",
+      "object": "invoice_payment",
+      "amount_paid": 50000,
+      "amount_requested": 50000,
+      "created": 1797880649,
+      "currency": "usd",
+      "invoice": "in_1UpC5JEcqVrSAcmSLPAy69Gl",
+      "is_default": false,
+      "livemode": false,
+      "payment": {
+        "payment_record": "pr_test_65Vya2i2zxAxnbpdx9741EcqVrSAcmSIuu",
+        "type": "payment_record"
+      },
+      "status": "paid",
+      "status_transitions": {
+        "canceled_at": null,
+        "paid_at": 1797880648
+      }
+    },
+    {
+      "id": "inpay_1UpC5LEcqVrSAcmSEuWnWvgx",
+      "object": "invoice_payment",
+      "amount_paid": null,
+      "amount_requested": 50000,
+      "created": 1797880647,
+      "currency": "usd",
+      "invoice": "in_1UpC5JEcqVrSAcmSLPAy69Gl",
+      "is_default": false,
+      "livemode": false,
+      "payment": {
+        "payment_intent": "pi_3UpC5LEcqVrSAcmS0DkZeyoG",
+        "type": "payment_intent"
+      },
+      "status": "canceled",
+      "status_transitions": {
+        "canceled_at": 1797880649,
+        "paid_at": null
+      }
+    }
+  ],
+  "has_more": false,
+  "url": "/v1/invoice_payments"
+}

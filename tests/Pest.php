@@ -37,3 +37,13 @@ function testOrder(
         billingAddress: $billingAddress,
     );
 }
+
+/**
+ * A canned Stripe body from tests/Fixtures/stripe-2026-12-16 (stripe-reconciling 01), decoded.
+ *
+ * @return array<string, mixed>
+ */
+function canned(string $name): array
+{
+    return json_decode((string) file_get_contents(__DIR__."/Fixtures/stripe-2026-12-16/{$name}.json"), true, flags: JSON_THROW_ON_ERROR);
+}

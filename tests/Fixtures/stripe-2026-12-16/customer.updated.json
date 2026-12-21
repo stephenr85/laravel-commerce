@@ -1,0 +1,57 @@
+{
+  "id": "evt_1UpC5OEcqVrSAcmS1ZukVu9Z",
+  "object": "event",
+  "api_version": "2026-12-16.endive",
+  "created": 1797880650,
+  "data": {
+    "object": {
+      "id": "cus_Vqttff1YwfacMw",
+      "object": "customer",
+      "address": {
+        "city": "Testville",
+        "country": "US",
+        "line1": "1 Example Row",
+        "line2": null,
+        "postal_code": "00000",
+        "state": "TN"
+      },
+      "balance": 0,
+      "created": 1797880650,
+      "currency": "usd",
+      "customer_account": null,
+      "default_source": null,
+      "delinquent": false,
+      "description": null,
+      "discount": null,
+      "email": "client@example.com",
+      "invoice_prefix": "NZD5Z9UK",
+      "invoice_settings": {
+        "custom_fields": null,
+        "default_payment_method": null,
+        "footer": null,
+        "rendering_options": null
+      },
+      "livemode": false,
+      "metadata": {
+        "business_id": "3"
+      },
+      "name": "Example Client",
+      "next_invoice_sequence": 1,
+      "phone": null,
+      "preferred_locales": [],
+      "shipping": null,
+      "tax_exempt": "none",
+      "test_clock": null
+    },
+    "previous_attributes": {
+      "currency": null
+    }
+  },
+  "livemode": false,
+  "pending_webhooks": 1,
+  "request": {
+    "id": "req_canned",
+    "idempotency_key": "canned-key"
+  },
+  "type": "customer.updated"
+}
