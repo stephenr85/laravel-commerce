@@ -103,7 +103,40 @@ _Avoid_: fee, charge, meter
 **Invoice**:
 A statement of what is owed, before payment. The platform's `Bill` projects into an Invoice —
 preserving the Bill's fractional lines but carrying one chargeable Money total (rounded once, ADR-0002).
+An Invoice with no Bill behind it carries InvoiceLines instead. Any Invoice may carry a due date
+and a note to the Customer.
 _Avoid_: bill (Bill = the platform's internal cost-metering statement), statement
+
+**InvoiceLine**:
+One plain line on an Invoice: a description, a quantity, a unit price and an optional provider tax
+code, for work that is priced rather than metered. The quantity may be fractional (hours), read to
+four decimal places; the line's amount is quantity x unit price in whole minor units, rounded half
+away from zero once, on the line, and an Invoice's total is the sum of its lines' amounts.
+_Avoid_: LineItem (the checkout line, whole quantities), BillingLineItem (the metered line)
+
+**Issued**:
+An Invoice the rail holds and the Customer has been sent: open, and payable later. Its InvoiceRef
+carries the rail's reference and the status the rail holds (Open, Paid, Void, Uncollectible).
+_Avoid_: sent, finalized (the provider's step), draft (a draft is the host's alone)
+
+**Paid outside**:
+An issued Invoice marked paid with no money moving through the rail (a check, cash). There is no
+Payment on the rail for it.
+_Avoid_: paid out of band (the provider's field), manual payment, offline payment
+
+**Void**:
+An issued Invoice withdrawn: nothing is owed on it any more. Not a Refund, which reverses a Payment.
+_Avoid_: cancelled, deleted
+
+**Uncollectible**:
+An issued Invoice the Merchant has given up collecting. Reported by the provider, never set by the
+engine; it can still be paid or voided.
+_Avoid_: bad debt, written off, failed (a failed Payment is a different thing)
+
+**Closing** (an Invoice):
+Ending an issued Invoice without the rail collecting it: paid outside, or void. The InvoiceCloser
+contract does it; a host's InvoiceClosureReconciler hears the provider report void or uncollectible.
+_Avoid_: settling (a Settlement is a Bill collected), cancelling
 
 **Settlement**:
 The record that an Invoice projected from a Bill was collected: it ties the originating Bill to the

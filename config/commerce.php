@@ -42,10 +42,16 @@ return [
     | other amount succeeds; an in-process script still wins; the real drivers
     | never read this. Set to null to disable.
     |
+    | `invoices` is how the fake rail issues an invoice: `paid` (the default)
+    | settles it at once, as it always has; `open` issues it unpaid, as a
+    | provider's payable invoice is, until the host marks it paid outside the
+    | rail or voids it (InvoiceCloser).
+    |
     */
     'fake' => [
         'decline_minor_units' => env('COMMERCE_FAKE_DECLINE_MINOR_UNITS', 66602),
         'decline_code' => env('COMMERCE_FAKE_DECLINE_CODE', 'card_declined'),
+        'invoices' => env('COMMERCE_FAKE_INVOICES', 'paid'),
     ],
 
     /*

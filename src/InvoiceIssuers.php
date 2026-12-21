@@ -4,6 +4,7 @@ namespace Rushing\Commerce;
 
 use Illuminate\Contracts\Container\Container;
 use InvalidArgumentException;
+use Rushing\Commerce\Contracts\InvoiceCloser;
 use Rushing\Commerce\Contracts\InvoiceIssuer;
 use Rushing\Commerce\Exceptions\FakeDriverInProduction;
 use Rushing\Commerce\Stripe\BillableResolver;
@@ -19,6 +20,20 @@ use Rushing\Commerce\Support\NoneInvoiceIssuer;
 class InvoiceIssuers
 {
     public static function forRail(Container $app): InvoiceIssuer
+    {
+        return self::make($app);
+    }
+
+    /**
+     * The same rail's {@see InvoiceCloser}: marks an issued invoice paid outside the rail, or voids it. Chosen and
+     * refused exactly as {@see forRail()}.
+     */
+    public static function closerForRail(Container $app): InvoiceCloser
+    {
+        return self::make($app);
+    }
+
+    private static function make(Container $app): InvoiceCloser&InvoiceIssuer
     {
         $rail = config('commerce.custody') === 'none' ? 'none' : (string) config('commerce.driver', 'fake');
 

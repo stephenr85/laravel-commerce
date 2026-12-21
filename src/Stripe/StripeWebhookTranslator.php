@@ -10,6 +10,7 @@ use Rushing\Commerce\Data\Payment;
 use Rushing\Commerce\Data\Purchase;
 use Rushing\Commerce\Data\Receipt;
 use Rushing\Commerce\Data\SubscriptionState;
+use Rushing\Commerce\Enums\InvoiceStatus;
 use Rushing\Commerce\Enums\PaymentStatus;
 use Rushing\Commerce\Enums\PurchaseKind;
 use Rushing\Commerce\Exceptions\InvalidWebhookSignature;
@@ -80,7 +81,56 @@ class StripeWebhookTranslator
 
         $providerRef = $payload['data']['object']['id'] ?? null;
 
-        return $providerRef === null ? null : new InvoiceRef(providerRef: $providerRef, paid: true);
+        // `paid_out_of_band`: the merchant marked it paid (a check, cash) and no money moved through Stripe.
+        return $providerRef === null ? null : new InvoiceRef(
+            providerRef: $providerRef,
+            paid: true,
+            paidOutside: ($payload['data']['object']['paid_out_of_band'] ?? false) === true,
+        );
+    }
+
+    /**
+     * `invoice.voided` → an {@see InvoiceRef} with status Void, for a host's InvoiceClosureReconciler; null otherwise.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function invoiceVoided(array $payload): ?InvoiceRef
+    {
+        return $this->invoiceClosed($payload, 'invoice.voided', InvoiceStatus::Void);
+    }
+
+    /**
+     * `invoice.marked_uncollectible` → an {@see InvoiceRef} with status Uncollectible, for a host's
+     * InvoiceClosureReconciler; null otherwise.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function invoiceUncollectible(array $payload): ?InvoiceRef
+    {
+        return $this->invoiceClosed($payload, 'invoice.marked_uncollectible', InvoiceStatus::Uncollectible);
+    }
+
+    /**
+     * An invoice closed without payment. `billReference` is the `bill_id` CashierInvoiceIssuer wrote into the invoice's
+     * metadata (the Invoice's billReference, or its id when it had none); null on an invoice this engine did not issue.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function invoiceClosed(array $payload, string $type, InvoiceStatus $status): ?InvoiceRef
+    {
+        if (($payload['type'] ?? null) !== $type) {
+            return null;
+        }
+
+        $object = $payload['data']['object'] ?? [];
+        $billReference = $object['metadata']['bill_id'] ?? null;
+
+        return ! is_string($object['id'] ?? null) ? null : new InvoiceRef(
+            providerRef: $object['id'],
+            paid: false,
+            billReference: is_string($billReference) && $billReference !== '' ? $billReference : null,
+            status: $status,
+        );
     }
 
     /**

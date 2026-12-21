@@ -2,6 +2,8 @@
 
 use Rushing\Commerce\Data\BillingAddress;
 use Rushing\Commerce\Data\Invoice;
+use Rushing\Commerce\Data\InvoiceLine;
+use Rushing\Commerce\Data\InvoiceRef;
 use Rushing\Commerce\Data\Merchant;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Data\Order;
@@ -27,6 +29,8 @@ it('exposes the neutral records as laravel-data with a schema identity', functio
     Purchase::class,
     Merchant::class,
     Invoice::class,
+    InvoiceLine::class,
+    InvoiceRef::class,
     Settlement::class,
     BillingAddress::class,
     VaultedCustomer::class,

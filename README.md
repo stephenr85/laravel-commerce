@@ -99,6 +99,45 @@ chargeable `Money` total) and is collected via `Settlements`, which ties the bil
 The sub-cent metering line and the cent-exact checkout `LineItem` meet exactly once, at settlement,
 where the total rounds into `Money` (ADR-0002).
 
+## Payable invoices
+
+`InvoiceIssuers::forRail()` gives the `InvoiceIssuer` for the rail the host collects on: `issue()` sends
+the Customer an `Invoice` to pay later and returns an `InvoiceRef`. On `stripe` that is a Stripe invoice
+sent for payment (`CashierInvoiceIssuer`, over the host's `BillableResolver`); on `fake` it is paid at
+once, with nothing sent; `none` refuses.
+
+An `Invoice` need not come from a Bill. Beside its metered `BillingLineItem`s it can carry:
+
+- **Plain lines.** `InvoiceLine::for($description, $unitPrice, $quantity = 1, $taxCode = null)` is a
+  description, a quantity, a unit price and an optional provider tax code. `Invoice::forLines($customer,
+  $lines, $dueDate, $note, $billReference)` builds an Invoice of them, its total the sum of their amounts.
+- **A due date** (`dueDate`, an instant). Stripe is given it as the invoice's `due_date`; with none, the
+  invoice is due in 30 days, as before.
+- **A note** to the Customer (`note`), which is the memo on the Stripe invoice.
+
+**Rounding.** A quantity may be fractional (1.5 hours) and is read to four decimal places. A line's
+`amount` is quantity x unit price in whole minor units, rounded half away from zero, once, on the line
+(1.5 x $0.33 is 50 cents); the arithmetic is on integers, so it is exact. The Invoice total is the sum
+of the line amounts. Stripe's invoice items take only a whole `quantity`, so each plain line is sent as
+its `amount`, with the quantity and unit price in the description (`Consulting (1.5 × 150.00 USD)`):
+Stripe adds up the same integers, and its total is the Invoice's. A line's tax code is recorded on the
+Stripe item; the adapter does not switch automatic tax on, so no tax is added to the total.
+
+**Closing an invoice without collecting it.** `InvoiceIssuers::closerForRail()` gives the same rail's
+`InvoiceCloser`: `paidOutside($providerRef)` records a check or cash (Stripe marks the invoice paid and
+moves no money), and `void($providerRef)` voids it. Each returns an `InvoiceRef` with the `status` the
+rail now holds, and throws `InvoiceNotOpen` when the rail refuses (already paid or void, or unknown).
+The fake rail pays an invoice on issue, so it has nothing to close; set `commerce.fake.invoices` to
+`open` (`COMMERCE_FAKE_INVOICES=open`) and it issues the invoice open, then carries it to paid outside
+or void, refusing what Stripe refuses.
+
+**What the provider reports.** `StripeWebhookTranslator` turns `invoice.paid` into an `InvoiceRef` for
+the host's `InvoiceReconciler::paid()` (`paidOutside` is set when it was marked paid outside Stripe),
+and `invoice.voided` and `invoice.marked_uncollectible` (`invoiceVoided()`, `invoiceUncollectible()`)
+into refs with status `Void` and `Uncollectible` for the host's `InvoiceClosureReconciler`: `voided()`
+and `uncollectible()`. That is a separate contract, so a host that implements only `InvoiceReconciler`
+is unchanged.
+
 ## Stored value
 
 `Credit` is prepaid, consumable value held in a `Wallet` (an append-only credit/debit ledger); the
