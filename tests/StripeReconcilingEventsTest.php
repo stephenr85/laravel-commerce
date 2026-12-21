@@ -71,12 +71,55 @@ it('reads a 2026-12-16 invoice.paid whose payments are in the payload as paid ou
     expect($translator->invoicePaid($card)->paidOutside)->toBeFalse();
 });
 
-it('reads an invoice paid partly by check and partly by card as not paid outside', function () {
-    $translator = new StripeWebhookTranslator;
-    $card = $translator->invoicePayment(canned('invoice_payments.card')['data'][0]);
-    $check = $translator->invoicePayment(canned('invoice_payments.out-of-band')['data'][0]);
+/** One payment against the recorded out-of-band invoice (50000 USD paid), as the reader would give it. */
+function checkPayment(int $minorUnits, bool $outside = true, string $invoiceRef = 'in_1UpC5JEcqVrSAcmSLPAy69Gl', string $currency = 'USD'): InvoicePayment
+{
+    return new InvoicePayment(
+        invoiceRef: $invoiceRef,
+        providerRef: 'inpay_'.($outside ? 'check' : 'card').$minorUnits,
+        amount: Money::of($minorUnits, $currency),
+        paidOutside: $outside,
+        paymentIntentRef: $outside ? null : 'pi_card'.$minorUnits,
+        paymentRecordRef: $outside ? 'pr_check'.$minorUnits : null,
+        rail: 'stripe',
+    );
+}
 
-    expect($translator->invoicePaid(canned('invoice.paid.card'), [$check, $card])->paidOutside)->toBeFalse();
+it('reads one invoice paid by checks that cover it as paid outside', function () {
+    expect((new StripeWebhookTranslator)->invoicePaid(canned('invoice.paid.out-of-band'), [checkPayment(20000), checkPayment(30000)])->paidOutside)->toBeTrue();
+});
+
+it('does not read an invoice as paid wholly outside from payments that do not prove it', function (array $payments) {
+    expect((new StripeWebhookTranslator)->invoicePaid(canned('invoice.paid.out-of-band'), $payments)->paidOutside)->toBeFalse();
+})->with([
+    'split across a card and a check' => [[checkPayment(20000, outside: false), checkPayment(30000)]],
+    'checks that do not cover what was paid' => [[checkPayment(30000)]],
+    'a zero record beside the check' => [[checkPayment(0), checkPayment(50000)]],
+    'a check naming another invoice' => [[checkPayment(50000, invoiceRef: 'in_another')]],
+    'a check in another currency' => [[checkPayment(50000, currency: 'EUR')]],
+]);
+
+it('decides nothing from a truncated embedded payments list, reading the invoice as before', function () {
+    $translator = new StripeWebhookTranslator;
+    $event = canned('invoice.paid.out-of-band');
+    $event['data']['object']['payments'] = canned('invoice_payments.out-of-band');
+    $event['data']['object']['payments']['has_more'] = true;
+
+    // The page shows only the check; the older card payment past it would say no. Nothing else in the event says outside.
+    expect($translator->invoicePaid($event)->paidOutside)->toBeFalse();
+
+    // A legacy field still reads as it did.
+    $event['data']['object']['amount_paid_off_stripe'] = 50000;
+
+    expect($translator->invoicePaid($event)->paidOutside)->toBeTrue();
+});
+
+it('does not read embedded payment records that fall short of the invoice as paid outside', function () {
+    $event = canned('invoice.paid.out-of-band');
+    $event['data']['object']['payments'] = canned('invoice_payments.out-of-band');
+    $event['data']['object']['payments']['data'][0]['amount_paid'] = 30000;
+
+    expect((new StripeWebhookTranslator)->invoicePaid($event)->paidOutside)->toBeFalse();
 });
 
 it('translates invoice_payment.paid into the InvoicePayment it names', function () {
@@ -103,6 +146,42 @@ it('reads a paid invoice\'s payment intent, charge and fee from the expanded int
         ->and($payment->chargeRef)->toBe('ch_3UpC51EcqVrSAcmS0ureCMQy')
         ->and($payment->fee)->toEqual(Money::of(66, 'USD'))
         ->and($payment->rail)->toBe('stripe');
+});
+
+it('reads the fee as the charge\'s whole balance transaction fee, every line of it, in its settlement currency', function () {
+    $object = canned('invoice_payments.card')['data'][0];
+    $intent = canned('payment_intent.expanded');
+    $intent['latest_charge']['balance_transaction'] = array_merge($intent['latest_charge']['balance_transaction'], [
+        'currency' => 'cad',
+        'fee' => 96,
+        'fee_details' => [
+            ['amount' => 66, 'currency' => 'cad', 'description' => 'Stripe processing fees', 'type' => 'stripe_fee'],
+            ['amount' => 30, 'currency' => 'cad', 'description' => 'Application fee', 'type' => 'application_fee'],
+        ],
+    ]);
+    $object['payment']['payment_intent'] = $intent;
+
+    $payment = (new StripeWebhookTranslator)->invoicePayment($object);
+
+    expect($payment->fee)->toEqual(Money::of(96, 'CAD'))
+        ->and($payment->amount)->toEqual(Money::of(1234, 'USD'));
+});
+
+it('leaves the charge and fee null, to be read again, when the intent has no charge yet', function () {
+    $object = canned('invoice_payments.card')['data'][0];
+    $intent = canned('payment_intent.expanded');
+    $intent['latest_charge']['balance_transaction'] = null;
+    $object['payment']['payment_intent'] = $intent;
+
+    expect((new StripeWebhookTranslator)->invoicePayment($object)->fee)->toBeNull();
+
+    $intent['latest_charge'] = null;
+    $object['payment']['payment_intent'] = $intent;
+    $payment = (new StripeWebhookTranslator)->invoicePayment($object);
+
+    expect($payment->chargeRef)->toBeNull()
+        ->and($payment->fee)->toBeNull()
+        ->and($payment->paymentIntentRef)->toBe('pi_3UpC51EcqVrSAcmS0yLEnghZ');
 });
 
 it('translates charge.refunded into a ChargeRefund naming the charge and its intent', function () {
@@ -138,6 +217,16 @@ it('translates invoice.payment_failed into an InvoicePaymentFailure', function (
         ->and($failure->attemptCount)->toBe(1)
         ->and($failure->nextAttemptAt)->toBe(canned('invoice.paid.card')['created'] + 3 * 86400)
         ->and($failure->customerRef)->toBe('cus_VqtsYjpO4T9sBe');
+});
+
+it('reads an invoice.payment_failed that names no retry time as nextAttemptAt null', function () {
+    $event = canned('invoice.payment_failed');
+    $event['data']['object']['next_payment_attempt'] = null;
+
+    $failure = (new StripeWebhookTranslator)->invoicePaymentFailed($event);
+
+    expect($failure->nextAttemptAt)->toBeNull()
+        ->and($failure->attemptCount)->toBe(1);
 });
 
 it('translates customer.updated into the CustomerDetails Stripe now holds, with what changed', function () {

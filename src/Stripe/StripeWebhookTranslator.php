@@ -78,9 +78,10 @@ class StripeWebhookTranslator
      * as on a closed invoice ({@see invoiceClosed()}): a host can recover an issue whose own write failed after Stripe
      * sent the invoice.
      *
-     * `$payments`, when given, is the invoice's paid payments as {@see StripeInvoicePayments::paid()} read them, and
-     * decides `paidOutside`: on API 2025-03-31 and later the event itself carries nothing that tells a check marked in
-     * Stripe's dashboard from a card (stripe-reconciling 01, found in the sandbox on 2026-12-16).
+     * `$payments`, when given, is the invoice's paid payments as {@see StripeInvoicePayments::paid()} read them (every
+     * one), and decides `paidOutside` as {@see paidWhollyOutside()} says: on API 2025-03-31 and later the event itself
+     * carries nothing that tells a check marked in Stripe's dashboard from a card (stripe-reconciling 01, found in the
+     * sandbox on 2026-12-16).
      *
      * @param  array<string, mixed>  $payload
      * @param  list<InvoicePayment>  $payments
@@ -98,9 +99,7 @@ class StripeWebhookTranslator
             providerRef: $providerRef,
             paid: true,
             billReference: $this->billReference($object),
-            paidOutside: $payments === []
-                ? $this->paidOutsideStripe($object)
-                : array_filter($payments, fn (InvoicePayment $payment): bool => ! $payment->paidOutside) === [],
+            paidOutside: $payments === [] ? $this->paidOutsideStripe($object) : $this->paidWhollyOutside($object, $payments),
         );
     }
 
@@ -113,7 +112,8 @@ class StripeWebhookTranslator
      *   outside Stripe. It counts when it covers the invoice (`amount_due`, else `total`; when the payload carries
      *   neither, a positive amount counts);
      * - on 2026-12-16 neither field is in the event (read in the sandbox): an outside payment is a `payment_record` among
-     *   the invoice's `payments`. Every paid payment being one says the whole invoice was paid outside.
+     *   the invoice's `payments`, read as {@see paidWhollyOutside()} reads them. Only a whole list counts: one with
+     *   `has_more` decides nothing, and the invoice reads as the fields above say.
      *
      * An invoice paid PARTLY outside Stripe (a check for half, a card for the rest) reports `paidOutside: false`: a
      * Payment on the rail exists for it, and the host finds the rest in the invoice itself. So does a zero invoice.
@@ -129,13 +129,16 @@ class StripeWebhookTranslator
             return true;
         }
 
+        $listed = $invoice['payments'] ?? null;
         $paid = array_values(array_filter(
-            is_array($invoice['payments']['data'] ?? null) ? $invoice['payments']['data'] : [],
+            is_array($listed['data'] ?? null) ? $listed['data'] : [],
             fn (mixed $payment): bool => is_array($payment) && ($payment['status'] ?? null) === 'paid',
         ));
 
-        if (! isset($invoice['amount_paid_off_stripe']) && $paid !== []) {
-            return array_filter($paid, fn (array $payment): bool => ($payment['payment']['type'] ?? null) !== 'payment_record') === [];
+        if (! isset($invoice['amount_paid_off_stripe']) && $paid !== [] && ($listed['has_more'] ?? false) !== true) {
+            $payments = array_map($this->invoicePayment(...), $paid);
+
+            return ! in_array(null, $payments, true) && $this->paidWhollyOutside($invoice, $payments);
         }
 
         $outside = $invoice['amount_paid_off_stripe'] ?? null;
@@ -158,6 +161,37 @@ class StripeWebhookTranslator
         $due = $invoice['amount_due'] ?? $invoice['total'] ?? null;
 
         return ! is_numeric($due) || (int) $outside >= (int) $due;
+    }
+
+    /**
+     * Whether an invoice's paid payments (all of them) say it was paid wholly outside Stripe: every one names this
+     * invoice in its currency, every one is recorded outside Stripe for a positive amount, and together they cover what
+     * the invoice says was paid (`amount_paid`, else `amount_due`, else `total`; with none of these, any positive amount).
+     * One payment on Stripe, one for another invoice or in another currency, a zero record or too little says no.
+     *
+     * @param  array<string, mixed>  $invoice
+     * @param  list<InvoicePayment>  $payments
+     */
+    private function paidWhollyOutside(array $invoice, array $payments): bool
+    {
+        $invoiceRef = $invoice['id'] ?? null;
+        $currency = strtoupper((string) ($invoice['currency'] ?? ''));
+        $outside = 0;
+
+        foreach ($payments as $payment) {
+            if (! $payment->paidOutside
+                || $payment->invoiceRef !== $invoiceRef
+                || $payment->amount->currency !== $currency
+                || $payment->amount->minorUnits <= 0) {
+                return false;
+            }
+
+            $outside += $payment->amount->minorUnits;
+        }
+
+        $cover = $invoice['amount_paid'] ?? $invoice['amount_due'] ?? $invoice['total'] ?? null;
+
+        return $payments !== [] && (! is_numeric($cover) || $outside >= (int) $cover);
     }
 
     /**

@@ -18,7 +18,7 @@
       "application": null,
       "attempt_count": 1,
       "attempted": true,
-      "auto_advance": false,
+      "auto_advance": true,
       "automatic_tax": {
         "disabled_reason": null,
         "enabled": false,
@@ -53,7 +53,7 @@
       "default_tax_rates": [],
       "description": null,
       "discounts": [],
-      "due_date": 1799125199,
+      "due_date": null,
       "effective_at": 1797880627,
       "ending_balance": 0,
       "footer": null,
@@ -160,7 +160,8 @@
       "total_excluding_tax": 1234,
       "total_pretax_credit_amounts": [],
       "total_taxes": [],
-      "webhooks_delivered_at": 1797880626
+      "webhooks_delivered_at": 1797880626,
+      "days_until_due": null
     }
   },
   "livemode": false,

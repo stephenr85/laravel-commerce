@@ -24,10 +24,15 @@ class InvoicePayment extends Data implements SchemaIdentity
         public Money $amount,
         public bool $paidOutside = false,
         public ?string $paymentIntentRef = null,
+        // Null when the rail has not made the charge yet, or it was not read: not read yet, so a host may read again.
         public ?string $chargeRef = null,
         // The provider's record of a payment made outside the rail; set only when `paidOutside`.
         public ?string $paymentRecordRef = null,
-        // What the rail took for the payment, in the currency it settled in. Null when not read or outside the rail.
+        // What the rail kept for the charge: its balance transaction's whole `fee` (every fee line), in the currency the
+        // charge settled in, which can differ from `amount`'s. It is the charge's fee, not a share of this invoice's: when
+        // one charge pays several invoices each of their payments carries the same fee, so a host counts it once per
+        // `chargeRef`. Null outside the rail, and on the rail when not read yet (a balance transaction can appear after
+        // the payment): a host may read the payment again to fill it.
         public ?Money $fee = null,
         public ?string $rail = null,
     ) {}

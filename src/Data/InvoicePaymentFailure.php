@@ -7,7 +7,8 @@ use Spatie\LaravelData\Data;
 
 /**
  * A neutral inbound fact that an attempt to collect a provider invoice failed. The invoice stays open and owed:
- * `nextAttemptAt` (a Unix time) is when the rail tries again by itself, null when it will not.
+ * `nextAttemptAt` (a Unix time) is when the rail tries again by itself. Null means this event names no retry
+ * time, not that the rail will not retry: a later event (an invoice update) can carry one.
  */
 class InvoicePaymentFailure extends Data implements SchemaIdentity
 {

@@ -28,7 +28,7 @@
         "phone": null,
         "tax_id": null
       },
-      "calculated_statement_descriptor": "MODEL CITY TECHNOLOGIE",
+      "calculated_statement_descriptor": "EXAMPLE MERCHANT",
       "captured": true,
       "created": 1797880643,
       "currency": "usd",
@@ -62,7 +62,7 @@
       "payment_method_details": {
         "card": {
           "amount_authorized": 1234,
-          "authorization_code": "519717",
+          "authorization_code": "000000",
           "brand": "visa",
           "checks": {
             "address_line1_check": null,
@@ -91,7 +91,7 @@
           "network_token": {
             "used": false
           },
-          "network_transaction_id": "104517210465516",
+          "network_transaction_id": "000000000000000",
           "overcapture": {
             "maximum_amount_capturable": 1234,
             "status": "unavailable"
