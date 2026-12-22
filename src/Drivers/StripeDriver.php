@@ -107,6 +107,7 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
         if ($order->taxCalculationRef !== null && ($order->hosted !== null || $order->cadence === Cadence::Recurring)) {
             throw new InvalidArgumentException('A tax calculation is linked to a one-time direct charge only; a hosted leg or a recurring Order cannot carry Order::$taxCalculationRef (coaster-tax 01).');
         }
+        self::refuseUnsendableExpiry($order);
 
         $merchant = $this->merchants->forOrder($order);
 
@@ -213,6 +214,31 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
      * path and `party_ref` is the beneficiary. A subscription's session is a card setup instead (mode=setup), read back by
      * {@see \Rushing\Commerce\Stripe\StripeWebhookTranslator::subscriptionSetup()}.
      */
+    /** Stripe's window for a Checkout Session's `expires_at`, in seconds from the session's creation (hosted-expiry 01). */
+    public const CHECKOUT_EXPIRY_MIN_SECONDS = 30 * 60;
+
+    public const CHECKOUT_EXPIRY_MAX_SECONDS = 24 * 60 * 60;
+
+    /**
+     * hosted-expiry 01: refuse an `Order::$expiresAt` Stripe would not take, before anything is called. Only a one-time
+     * hosted checkout (`mode=payment`) carries one: a direct charge has no session to expire, and a plan's card-setup leg
+     * is left on Stripe's default. The instant must fall 30 minutes to 24 hours from now, read in whole seconds as Stripe
+     * reads it. Public so the fake rail refuses exactly what this rail refuses.
+     */
+    public static function refuseUnsendableExpiry(Order $order): void
+    {
+        if ($order->expiresAt === null) {
+            return;
+        }
+        if ($order->hosted === null || $order->kind === PurchaseKind::Subscription || $order->cadence === Cadence::Recurring) {
+            throw new InvalidArgumentException('An expiry is sent with a one-time hosted checkout only; a direct charge, a plan\'s card setup or a recurring Order cannot carry Order::$expiresAt (hosted-expiry 01).');
+        }
+        $in = $order->expiresAt->getTimestamp() - now()->getTimestamp();
+        if ($in < self::CHECKOUT_EXPIRY_MIN_SECONDS || $in > self::CHECKOUT_EXPIRY_MAX_SECONDS) {
+            throw new InvalidArgumentException("Order::\$expiresAt must fall 30 minutes to 24 hours from now for a Stripe Checkout Session; it is {$in} seconds away (hosted-expiry 01).");
+        }
+    }
+
     private function hostedCheckout(Order $order, Merchant $merchant): Payment
     {
         $return = $order->returnUrl ?? throw new RuntimeException('A hosted leg needs Order::$returnUrl to send the customer back to.');
@@ -246,6 +272,10 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
             'client_reference_id' => $order->customer->id,
             'metadata' => $metadata,
         ];
+        // hosted-expiry 01: checked in pay(); a plan's setup session never carries one, so this is the payment session's.
+        if ($order->expiresAt !== null) {
+            $params['expires_at'] = $order->expiresAt->getTimestamp();
+        }
         if ($this->vault !== null) {
             $params['customer'] = $this->vault->resolveCustomer($order->customer, $merchant)->providerRef;
         }

@@ -2,6 +2,7 @@
 
 namespace Rushing\Commerce\Data;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Support\Str;
 use Rushing\Commerce\Enums\Cadence;
 use Rushing\Commerce\Enums\PaymentActionKind;
@@ -53,6 +54,11 @@ class Order extends Data implements SchemaIdentity
         // `paymentMethodRef` beside it. The host makes it and puts its total, tax included, in `total`; the driver only links
         // it to the charge (Stripe: `hooks[inputs][tax][calculation]`), so the tax is recorded on success and reversed on a refund.
         public ?string $taxCalculationRef = null,
+        // hosted-expiry 01: when a one-time hosted checkout stops being payable (Stripe: `expires_at`). An instant, not a
+        // count of minutes, so it is fixed when the Order is made: a retried create (same idempotency key) sends the same
+        // value. The provider's window applies (Stripe: 30 minutes to 24 hours from the session's creation), refused
+        // before any call. Null keeps the provider's default (Stripe: 24 hours). Only a one-time hosted checkout carries it.
+        public ?CarbonImmutable $expiresAt = null,
     ) {}
 
     /**
@@ -74,6 +80,7 @@ class Order extends Data implements SchemaIdentity
         ?PaymentActionKind $hosted = null,
         ?string $returnUrl = null,
         ?string $taxCalculationRef = null,
+        ?CarbonImmutable $expiresAt = null,
     ): self {
         $currency ??= $lineItems[0]->amount->currency ?? config('commerce.currency', 'USD');
 
@@ -100,6 +107,7 @@ class Order extends Data implements SchemaIdentity
             hosted: $hosted,
             returnUrl: $returnUrl,
             taxCalculationRef: $taxCalculationRef,
+            expiresAt: $expiresAt,
         );
     }
 
@@ -120,9 +128,11 @@ class Order extends Data implements SchemaIdentity
      * identity on a stored payload. v1 stays frozen as written.
      *
      * Version 3 (coaster-tax 01): gained `taxCalculationRef`, additive and nullable, so the v2 -> v3 step is the identity too.
+     *
+     * Version 4 (hosted-expiry 01): gained `expiresAt`, additive and nullable, so the v3 -> v4 step is the identity too.
      */
     public static function schemaVersion(): int
     {
-        return 3;
+        return 4;
     }
 }

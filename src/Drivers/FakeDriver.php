@@ -3,9 +3,10 @@
 namespace Rushing\Commerce\Drivers;
 
 use Illuminate\Support\Facades\Cache;
-use InvalidArgumentException;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
+use RuntimeException;
 use Rushing\Commerce\Contracts\HoldsPendingPurchases;
 use Rushing\Commerce\Contracts\MoneyInDriver;
 use Rushing\Commerce\Contracts\SettlesFundingOnSetup;
@@ -15,7 +16,6 @@ use Rushing\Commerce\Data\Payment;
 use Rushing\Commerce\Data\PaymentAction;
 use Rushing\Commerce\Data\Purchase;
 use Rushing\Commerce\Data\Refund;
-use RuntimeException;
 use Rushing\Commerce\Enums\Cadence;
 use Rushing\Commerce\Enums\PaymentStatus;
 use Throwable;
@@ -67,6 +67,9 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
         if ($order->taxCalculationRef !== null && ($order->hosted !== null || $order->cadence === Cadence::Recurring)) {
             throw new InvalidArgumentException('A tax calculation is linked to a one-time direct charge only; a hosted leg or a recurring Order cannot carry Order::$taxCalculationRef (coaster-tax 01).');
         }
+        // hosted-expiry 01: the same refusal as the stripe rail's. The expiry is kept with the Order's copy below
+        // (paidOrders()), so a host's test reads what it would have sent; this rail's confirm page does not lapse.
+        StripeDriver::refuseUnsendableExpiry($order);
 
         // A copy, so a later change to the caller's Order does not rewrite what this rail was given.
         self::$orders[] = clone $order;
@@ -203,13 +206,13 @@ class FakeDriver implements HoldsPendingPurchases, MoneyInDriver, SettlesFunding
     public static function fakeTransientError(?Throwable $error = null, int $times = 1): void
     {
         for ($i = 0; $i < $times; $i++) {
-            self::$script[] = $error ?? new \RuntimeException('fake transient charge error');
+            self::$script[] = $error ?? new RuntimeException('fake transient charge error');
         }
     }
 
     /**
      * The Orders pay() was given since the last clearFakes(), oldest first, each as passed (its `taxCalculationRef`
-     * included). In-process only, like the script.
+     * and `expiresAt` included). In-process only, like the script.
      *
      * @return list<Order>
      */
