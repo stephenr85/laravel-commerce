@@ -208,12 +208,6 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
         return PaymentAction::redirect((string) $session->url);
     }
 
-    /**
-     * A Checkout Session for a one-time Order: `embedded` returns its client secret, `redirect` its URL. The metadata is
-     * exactly what {@see \Rushing\Commerce\Stripe\StripeWebhookTranslator::creditTopup()} reads back: `kind` selects the
-     * path and `party_ref` is the beneficiary. A subscription's session is a card setup instead (mode=setup), read back by
-     * {@see \Rushing\Commerce\Stripe\StripeWebhookTranslator::subscriptionSetup()}.
-     */
     /** Stripe's window for a Checkout Session's `expires_at`, in seconds from the session's creation (hosted-expiry 01). */
     public const CHECKOUT_EXPIRY_MIN_SECONDS = 30 * 60;
 
@@ -239,6 +233,12 @@ class StripeDriver implements MoneyInDriver, ReversesDisputedTransfers, SettlesF
         }
     }
 
+    /**
+     * A Checkout Session for a one-time Order: `embedded` returns its client secret, `redirect` its URL. The metadata is
+     * exactly what {@see \Rushing\Commerce\Stripe\StripeWebhookTranslator::creditTopup()} reads back: `kind` selects the
+     * path and `party_ref` is the beneficiary. A subscription's session is a card setup instead (mode=setup), read back by
+     * {@see \Rushing\Commerce\Stripe\StripeWebhookTranslator::subscriptionSetup()}.
+     */
     private function hostedCheckout(Order $order, Merchant $merchant): Payment
     {
         $return = $order->returnUrl ?? throw new RuntimeException('A hosted leg needs Order::$returnUrl to send the customer back to.');
