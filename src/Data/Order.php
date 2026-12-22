@@ -54,10 +54,13 @@ class Order extends Data implements SchemaIdentity
         // `paymentMethodRef` beside it. The host makes it and puts its total, tax included, in `total`; the driver only links
         // it to the charge (Stripe: `hooks[inputs][tax][calculation]`), so the tax is recorded on success and reversed on a refund.
         public ?string $taxCalculationRef = null,
-        // hosted-expiry 01: when a one-time hosted checkout stops being payable (Stripe: `expires_at`). An instant, not a
-        // count of minutes, so it is fixed when the Order is made: a retried create (same idempotency key) sends the same
-        // value. The provider's window applies (Stripe: 30 minutes to 24 hours from the session's creation), refused
-        // before any call. Null keeps the provider's default (Stripe: 24 hours). Only a one-time hosted checkout carries it.
+        // hosted-expiry 01: when a one-time hosted checkout stops being payable (Stripe: `expires_at`). A `CarbonImmutable`
+        // instant, not a count of minutes, so it is fixed when the Order is made: a retried create (same idempotency key)
+        // sends the same value. A host holding a mutable Carbon (a `datetime` cast, say) passes `->toImmutable()`. The
+        // provider's window (Stripe: 30 minutes to 24 hours) is read at pay() time, against the clock then, and refused
+        // before any call. So a host leaves headroom (for example 31 minutes) and keeps the same deadline across retries:
+        // a retry that falls under the minimum is refused, never extended. Null keeps the provider's default (Stripe: 24
+        // hours). Only a one-time hosted checkout carries it.
         public ?CarbonImmutable $expiresAt = null,
     ) {}
 
@@ -129,7 +132,10 @@ class Order extends Data implements SchemaIdentity
      *
      * Version 3 (coaster-tax 01): gained `taxCalculationRef`, additive and nullable, so the v2 -> v3 step is the identity too.
      *
-     * Version 4 (hosted-expiry 01): gained `expiresAt`, additive and nullable, so the v3 -> v4 step is the identity too.
+     * Version 4 (hosted-expiry 01): gained `expiresAt`, additive and nullable. The v3 -> v4 step is the identity for a stored
+     * PHP payload: a v3 array, with no `expiresAt` key, hydrates through from() to a v4 Order whose `expiresAt` is null. The
+     * projected JSON Schema is not so lenient: it marks `expiresAt` required, as it marks every plain nullable (v3's
+     * `taxCalculationRef` too), so a v3 payload does not validate against the v4 schema.
      */
     public static function schemaVersion(): int
     {

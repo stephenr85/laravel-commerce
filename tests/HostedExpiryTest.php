@@ -9,6 +9,7 @@ use Rushing\Commerce\Data\LineItem;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Data\Order;
 use Rushing\Commerce\Drivers\FakeDriver;
+use Rushing\Commerce\Enums\Cadence;
 use Rushing\Commerce\Enums\PaymentActionKind;
 use Rushing\Commerce\Enums\PurchaseKind;
 use Rushing\Commerce\MoneyIn;
@@ -123,3 +124,46 @@ it('defaults to no expiry, arrives as null when an Order is rebuilt from its pro
         ->and($back->expiresAt->equalTo($at))->toBeTrue()
         ->and(Order::schemaVersion())->toBe(4);
 });
+
+it('hydrates a stored v3 payload, with no expiresAt key, to a v4 Order with none', function () {
+    $v3 = expiringOrder(null)->toArray();
+    unset($v3['expiresAt']);
+    expect($v3)->not->toHaveKey('expiresAt');
+
+    $order = Order::from($v3);
+
+    expect($order->expiresAt)->toBeNull()
+        ->and($order->toArray()['expiresAt'])->toBeNull();
+});
+
+it('reads the window at pay() time: a 30:00 deadline is taken at T and refused at T+1s, never extended', function () {
+    $at = now()->toImmutable()->addMinutes(30);
+
+    app(MoneyIn::class)->place(expiringOrder($at), 'stripe');
+    expect((int) checkoutRequest($this->stripe)['params']['expires_at'])->toBe($at->getTimestamp());
+
+    // The same deadline, placed again a second later, now falls under Stripe's minimum: refused, not moved.
+    $this->stripe->requests = [];
+    $this->travel(1)->seconds();
+    expect(fn () => app(MoneyIn::class)->place(expiringOrder($at), 'stripe'))
+        ->toThrow(InvalidArgumentException::class, 'it is 1799 seconds away');
+    expect($this->stripe->requests)->toBe([]);
+});
+
+it('refuses an expiry on a hosted recurring Order, on stripe and fake alike, before any call or record', function (string $driver) {
+    $order = Order::for(
+        customer: new Customer(id: 'tenant-acme', name: 'Acme', email: 'billing@acme.test'),
+        lineItems: [LineItem::for('Generation credits', Money::of(2500))],
+        cadence: Cadence::Recurring,
+        kind: PurchaseKind::CreditTopup,
+        hosted: PaymentActionKind::Redirect,
+        returnUrl: 'https://acme.test/ui/settings/credits',
+        expiresAt: now()->toImmutable()->addHour(),
+    );
+
+    expect(fn () => app(MoneyIn::class)->place($order, $driver))
+        ->toThrow(InvalidArgumentException::class, 'Order::$expiresAt');
+
+    expect($this->stripe->requests)->toBe([])
+        ->and(FakeDriver::paidOrders())->toBe([]);
+})->with(['stripe', 'fake']);
