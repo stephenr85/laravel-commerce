@@ -25,6 +25,16 @@ class InvalidQuote extends InvalidArgumentException
         return new self("Quote line [{$key}] carries a snapshot, but {$why}; a snapshot records the supplier listing its source names.");
     }
 
+    public static function unsnapshotted(string $key): self
+    {
+        return new self("Quote line [{$key}] is figured from a supplier listing but keeps no snapshot of it; a sourced line is sent with its snapshot.");
+    }
+
+    public static function flag(string $key, string $type): self
+    {
+        return new self("Quote line [{$key}] gives showSourceUrl as {$type}; it takes only true or false.");
+    }
+
     public static function blankKey(): self
     {
         return new self('A quote line needs a key.');

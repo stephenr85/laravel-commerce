@@ -12,10 +12,12 @@ use Rushing\Commerce\Data\InvoiceLine;
 use Rushing\Commerce\Events\QuoteAccepted;
 use Rushing\Commerce\Events\QuoteDeclined;
 use Rushing\Commerce\Events\QuoteSent;
+use Rushing\Commerce\Exceptions\InvalidQuote;
 use Rushing\Commerce\Exceptions\InvalidQuoteRecord;
 use Rushing\Commerce\Exceptions\InvalidQuoteTransition;
 use Rushing\Commerce\Quoting\Data\Quote as QuoteData;
 use Rushing\Commerce\Quoting\Data\QuoteLine;
+use Rushing\Commerce\Quoting\Enums\QuoteLineSourceKind;
 use Rushing\Commerce\Quoting\Enums\QuoteStatus;
 
 /**
@@ -148,8 +150,7 @@ class Quote extends Model
                 throw InvalidQuoteTransition::status('revised', $this->status->value);
             }
 
-            QuoteRevision::create(['quote_id' => $this->getKey(), 'number' => $current + 1, 'lines' => $lines]);
-
+            // Claim the transition first, so of two racing edits the loser throws here, before it writes a revision.
             $moved = $this->guarded(QuoteStatus::Sent, $current, [
                 'status' => QuoteStatus::Draft->value,
                 'current_revision' => $current + 1,
@@ -159,12 +160,19 @@ class Quote extends Model
             if (! $moved) {
                 throw InvalidQuoteTransition::raced('revised');
             }
+
+            QuoteRevision::create(['quote_id' => $this->getKey(), 'number' => $current + 1, 'lines' => $lines]);
         });
 
         return $this->refresh();
     }
 
-    /** Freeze the current revision and mark the quote sent; `$expiresAt`, when given, must be in the future. */
+    /**
+     * Freeze the current revision and mark the quote sent; `$expiresAt`, when given, must be in the future. In one
+     * transaction the revision is frozen first (`where sent_at is null`), so nothing can change it, then read back
+     * through the Data Quote: a draft saved directly that the Data Quote refuses (two lines with one key, a line in
+     * another currency, a bad roll-up), or a supplier-listing line with no snapshot, throws and nothing is sent.
+     */
     public function send(?DateTimeInterface $expiresAt = null): self
     {
         $this->refresh();
@@ -173,22 +181,34 @@ class Quote extends Model
             throw InvalidQuoteTransition::status('sent', $this->status->value);
         }
 
-        $now = CarbonImmutable::now();
+        $now = self::instant(CarbonImmutable::now());
+        $expires = $expiresAt === null ? null : self::instant($expiresAt);
 
-        if ($expiresAt !== null && CarbonImmutable::instance($expiresAt)->lessThanOrEqualTo($now)) {
+        if ($expires !== null && $expires->lessThanOrEqualTo($now)) {
             throw InvalidQuoteTransition::expiry();
         }
 
         $current = $this->current_revision;
 
-        DB::transaction(function () use ($current, $now, $expiresAt): void {
+        DB::transaction(function () use ($current, $now, $expires): void {
             $frozen = QuoteRevision::query()
                 ->where('quote_id', $this->getKey())
                 ->where('number', $current)
                 ->whereNull('sent_at')
-                ->update(['sent_at' => $now, 'expires_at' => $expiresAt, 'updated_at' => $now]);
+                ->update(['sent_at' => $now, 'expires_at' => $expires, 'updated_at' => $now]);
 
-            if ($frozen !== 1 || ! $this->guarded(QuoteStatus::Draft, $current, ['status' => QuoteStatus::Sent->value])) {
+            if ($frozen !== 1) {
+                throw InvalidQuoteTransition::raced('sent');
+            }
+
+            // Thrown from here, the transaction rolls the freeze back.
+            foreach ($this->toData($current)->shopLines() as $line) {
+                if ($line->source->kind === QuoteLineSourceKind::SupplierListing && $line->snapshot === null) {
+                    throw InvalidQuote::unsnapshotted($line->key);
+                }
+            }
+
+            if (! $this->guarded(QuoteStatus::Draft, $current, ['status' => QuoteStatus::Sent->value])) {
                 throw InvalidQuoteTransition::raced('sent');
             }
         });
@@ -201,11 +221,14 @@ class Quote extends Model
 
     /**
      * Accept revision `$revision`: it must be the current revision, sent, and not expired, and the quote must be sent
-     * (so not already accepted, declined or expired).
+     * (so not already accepted, declined or expired). The checks here give the reason; the write is the authority: it
+     * carries every one of them, the expiry included (`expires_at is null or > now`, read again at the write), so a
+     * deadline crossed or a rival transition between check and write makes it throw.
      */
     public function accept(int $revision): self
     {
         $this->refresh();
+        $checkedAt = self::instant(CarbonImmutable::now());
 
         if ($this->status !== QuoteStatus::Sent) {
             throw InvalidQuoteTransition::status('accepted', $this->status->value);
@@ -221,16 +244,31 @@ class Quote extends Model
             throw InvalidQuoteTransition::unsent($revision);
         }
 
-        if ($kept->expires_at !== null && $kept->expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
+        if ($kept->expires_at !== null && $kept->expires_at->lessThanOrEqualTo($checkedAt)) {
             throw InvalidQuoteTransition::expired($revision);
         }
+
+        $now = self::instant(CarbonImmutable::now()); // read again: the write decides at its own moment
+        $revisions = (new QuoteRevision)->getTable();
+        $quotes = $this->getTable();
 
         $moved = $this->guarded(QuoteStatus::Sent, $revision, [
             'status' => QuoteStatus::Accepted->value,
             'accepted_revision' => $revision,
-        ], fn ($query) => $query->whereNull('accepted_revision'));
+        ], fn ($query) => $query->whereNull('accepted_revision')->whereExists(fn ($sub) => $sub
+            ->from($revisions)
+            ->whereColumn("{$revisions}.quote_id", "{$quotes}.id")
+            ->where("{$revisions}.number", $revision)
+            ->whereNotNull("{$revisions}.sent_at")
+            ->where(fn ($expiry) => $expiry->whereNull("{$revisions}.expires_at")->orWhere("{$revisions}.expires_at", '>', $now))));
 
         if (! $moved) {
+            $kept = $this->revision($revision);
+
+            if ($kept->expires_at !== null && $kept->expires_at->lessThanOrEqualTo($now)) {
+                throw InvalidQuoteTransition::expired($revision);
+            }
+
             throw InvalidQuoteTransition::raced('accepted');
         }
 
@@ -257,7 +295,9 @@ class Quote extends Model
 
     /**
      * The accepted revision as invoice lines: its customer view ({@see QuoteData::toInvoiceLines()}), which passes
-     * `Invoice::forLines`. The first call stamps `converted_at`; a later call returns the same lines and leaves it.
+     * `Invoice::forLines`. The first call stamps `converted_at`, in one guarded write (accepted, at that revision,
+     * not yet converted) whose row count is checked. Finding nothing to stamp, it reads the quote again: if that same
+     * accepted revision is already stamped, the call is a repeat and gets the same lines; otherwise it throws.
      *
      * @return list<InvoiceLine>
      */
@@ -269,14 +309,23 @@ class Quote extends Model
             throw InvalidQuoteTransition::status('converted to invoice lines', $this->status->value);
         }
 
-        $lines = $this->toData($this->accepted_revision)->toInvoiceLines();
+        $accepted = $this->accepted_revision;
+        $lines = $this->toData($accepted)->toInvoiceLines();
+        $now = self::instant(CarbonImmutable::now());
 
-        self::query()->whereKey($this->getKey())
+        $stamped = self::query()->whereKey($this->getKey())
             ->where('status', QuoteStatus::Accepted->value)
+            ->where('accepted_revision', $accepted)
+            ->where('current_revision', $accepted)
             ->whereNull('converted_at')
-            ->update(['converted_at' => CarbonImmutable::now(), 'updated_at' => CarbonImmutable::now()]);
+            ->update(['converted_at' => $now, 'updated_at' => $now]);
 
         $this->refresh();
+
+        if ($stamped !== 1
+            && ! ($this->status === QuoteStatus::Accepted && $this->accepted_revision === $accepted && $this->converted_at !== null)) {
+            throw InvalidQuoteTransition::raced('converted to invoice lines');
+        }
 
         return $lines;
     }
@@ -384,7 +433,16 @@ class Quote extends Model
             $also($query);
         }
 
-        return $query->update($values + ['updated_at' => CarbonImmutable::now()]) === 1;
+        return $query->update($values + ['updated_at' => self::instant(CarbonImmutable::now())]) === 1;
+    }
+
+    /**
+     * An instant as the database keeps it: in the application's timezone (Eloquent writes a date without its offset
+     * and reads it back in that zone) and to the second, so what is checked is what is stored.
+     */
+    private static function instant(DateTimeInterface $at): CarbonImmutable
+    {
+        return CarbonImmutable::instance($at)->setTimezone(date_default_timezone_get())->startOfSecond();
     }
 
     /** @return list<array<string, mixed>> */

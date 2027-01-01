@@ -414,7 +414,7 @@ describe('transitions under concurrency', function () {
             $other->revise(kqData(labour: 7000));
         });
 
-        expect(fn () => $quote->revise(kqData(labour: 6000)))->toThrow(Exception::class)
+        expect(fn () => $quote->revise(kqData(labour: 6000)))->toThrow(InvalidQuoteTransition::class, 'changed while it was being revised')
             ->and($quote->fresh()->current_revision)->toBe(2)
             ->and($quote->fresh()->shopLines()[1]->unitAmount->minorUnits)->toBe(7000);
     });
@@ -522,5 +522,148 @@ describe('the save boundary', function () {
         expect(Schema::hasColumns('commerce_quotes', ['id', 'merchant_id', 'customer_ref', 'currency', 'status', 'current_revision', 'accepted_revision', 'converted_at', 'attributes', 'created_at', 'updated_at']))->toBeTrue()
             ->and(Schema::hasColumns('commerce_quote_revisions', ['id', 'quote_id', 'number', 'lines', 'sent_at', 'expires_at', 'created_at', 'updated_at']))->toBeTrue()
             ->and(Quote::draft(kqData(), 'cust-1')->send()->accept(1)->status)->toBe(QuoteStatus::Accepted);
+    });
+});
+
+describe('the amend of codex\'s review', function () {
+    it('a revision instance loaded before send cannot save over the frozen one, quietly or not', function () {
+        $quote = Quote::draft(kqData(), 'cust-1');
+        $stale = $quote->revision();
+        $quote->send();
+        $changed = $stale->lines;
+        $changed[1]['unitAmount']['minorUnits'] = 1;
+        $changed[1]['amount']['minorUnits'] = 2;
+        $stale->lines = $changed;
+
+        expect(fn () => $stale->save())->toThrow(InvalidQuoteRecord::class, 'frozen')
+            ->and(fn () => $stale->saveQuietly())->toThrow(InvalidQuoteRecord::class, 'frozen')
+            ->and($quote->revision()->lines[1]['unitAmount']['minorUnits'])->toBe(5000);
+    });
+
+    it('a stale save between two conversions changes nothing the Customer pays', function () {
+        $quote = Quote::draft(kqData(), 'cust-1');
+        $stale = $quote->revision();
+        $quote->send()->accept(1);
+        $first = $quote->toInvoiceLines();
+        $lines = $stale->lines;
+        $lines[1]['unitAmount']['minorUnits'] = 1;
+        $lines[1]['amount']['minorUnits'] = 2;
+        $stale->lines = $lines;
+
+        expect(fn () => $stale->save())->toThrow(InvalidQuoteRecord::class, 'frozen')
+            ->and(array_map(fn ($l) => $l->toArray(), $quote->toInvoiceLines()))->toBe(array_map(fn ($l) => $l->toArray(), $first));
+    });
+
+    it('a revision instance loaded before send cannot delete the frozen one', function () {
+        $quote = Quote::draft(kqData(), 'cust-1');
+        $stale = $quote->revision();
+        $other = $quote->revision();
+        $quote->send();
+
+        expect(fn () => $stale->delete())->toThrow(InvalidQuoteRecord::class, 'frozen')
+            ->and(fn () => $other->deleteQuietly())->toThrow(InvalidQuoteRecord::class, 'frozen')
+            ->and(QuoteRevision::where('quote_id', $quote->id)->count())->toBe(1);
+    });
+
+    it('conversion finding nothing to stamp throws unless the same accepted revision is already stamped', function () {
+        $repeat = kqSent()->accept(1);
+        $first = $repeat->toInvoiceLines();
+
+        $again = $repeat->toInvoiceLines();
+
+        $moved = kqSent()->accept(1);
+        kqRaceOnRevisionRead(fn () => Quote::query()->whereKey($moved->id)->update(['accepted_revision' => 2, 'current_revision' => 2]));
+
+        expect(array_map(fn ($l) => $l->toArray(), $again))->toBe(array_map(fn ($l) => $l->toArray(), $first))
+            ->and(fn () => $moved->toInvoiceLines())->toThrow(InvalidQuoteTransition::class, 'converted to invoice lines')
+            ->and($moved->fresh()->converted_at)->toBeNull();
+    });
+
+    it('an acceptance whose deadline passes between the check and the write throws, and leaves the quote sent', function () {
+        Event::fake([QuoteAccepted::class]);
+        CarbonImmutable::setTestNow('2027-01-01 12:00:00');
+        $quote = kqSent(CarbonImmutable::parse('2027-01-01 12:00:30'));
+        kqRaceOnRevisionRead(fn () => CarbonImmutable::setTestNow('2027-01-01 12:00:31'));
+
+        expect(fn () => $quote->accept(1))->toThrow(InvalidQuoteTransition::class, 'expired')
+            ->and($quote->fresh()->status)->toBe(QuoteStatus::Sent)
+            ->and($quote->fresh()->accepted_revision)->toBeNull();
+        CarbonImmutable::setTestNow();
+        Event::assertNotDispatched(QuoteAccepted::class);
+    });
+
+    it('keeps an expiry given in another zone as the same instant, to the second', function () {
+        CarbonImmutable::setTestNow('2027-01-01 11:00:00');
+        $deadline = CarbonImmutable::parse('2027-01-01 17:00:00.600', '+05:00');
+        $early = kqSent($deadline);
+        $late = kqSent($deadline);
+
+        expect($early->revision()->expires_at->toIso8601String())->toBe('2027-01-01T12:00:00+00:00');
+
+        CarbonImmutable::setTestNow('2027-01-01 11:59:59');
+        expect($early->accept(1)->status)->toBe(QuoteStatus::Accepted);
+
+        CarbonImmutable::setTestNow('2027-01-01 12:00:00');
+        expect(fn () => $late->accept(1))->toThrow(InvalidQuoteTransition::class, 'expired');
+        CarbonImmutable::setTestNow();
+    });
+
+    it('send reads the revision through the Data Quote first, so an invalid draft saved directly is not sent', function (string $case) {
+        Event::fake([QuoteSent::class]);
+        $quote = Quote::draft(kqData(), 'cust-1');
+        $lines = $quote->revision()->lines;
+        $lines[] = match ($case) {
+            'duplicate key' => $lines[1],
+            'mixed currency' => QuoteLine::for('eur', 'Fitting', Money::of(100, 'EUR'))->toArray(),
+            'bad roll-up' => QuoteLine::for('fee', 'Shop supplies', Money::of(100, 'USD'), rollsInto: 'nowhere')->toArray(),
+        };
+        $quote->revision()->update(['lines' => $lines]);
+
+        expect(fn () => $quote->send())->toThrow(InvalidQuote::class)
+            ->and($quote->fresh()->status)->toBe(QuoteStatus::Draft)
+            ->and($quote->revision()->sent_at)->toBeNull();
+        Event::assertNotDispatched(QuoteSent::class);
+    })->with(['duplicate key', 'mixed currency', 'bad roll-up']);
+
+    it('send refuses a supplier-listing line with no snapshot; an older payload of one still reads in', function () {
+        Event::fake([QuoteSent::class]);
+        $bare = QuoteLine::for('part', 'Replacement part', Money::of(100, 'USD'), source: QuoteLineSource::supplierListing(KQ_LISTING));
+        $quote = Quote::draft(new QuoteData('merchant-a', 'USD', [$bare]), 'cust-1');
+        $v2 = array_diff_key($bare->toArray(), ['snapshot' => 0, 'showSourceUrl' => 0, 'sourceUrl' => 0]);
+
+        expect(fn () => $quote->send())->toThrow(InvalidQuote::class, 'keeps no snapshot')
+            ->and($quote->fresh()->status)->toBe(QuoteStatus::Draft)
+            ->and($quote->revision()->sent_at)->toBeNull()
+            ->and(QuoteData::from(['merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [$v2]])->lines[0]->snapshot)->toBeNull();
+        Event::assertNotDispatched(QuoteSent::class);
+    });
+
+    it('showSourceUrl takes only a real boolean, in an array and in raw JSON', function () {
+        $payload = function (string $flag) {
+            $line = kqSourced()->toArray();
+            unset($line['showSourceUrl']);
+            $quote = ['merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [$line]];
+
+            return match ($flag) {
+                'missing' => $quote,
+                'false' => array_replace_recursive($quote, ['lines' => [['showSourceUrl' => false]]]),
+                'true' => array_replace_recursive($quote, ['lines' => [['showSourceUrl' => true]]]),
+                default => array_replace_recursive($quote, ['lines' => [['showSourceUrl' => json_decode($flag)]]]),
+            };
+        };
+        $customer = fn (QuoteData $q) => json_encode(array_map(fn (QuoteLine $l) => $l->toArray(), $q->customerLines()));
+
+        foreach (['"false"', '"true"', '"1"', '"0"', '1', '0'] as $bad) {
+            expect(fn () => QuoteData::from($payload($bad)))->toThrow(InvalidQuote::class, 'showSourceUrl')
+                ->and(fn () => QuoteData::from(json_encode($payload($bad))))->toThrow(InvalidQuote::class, 'showSourceUrl');
+        }
+
+        foreach (['false' => false, 'true' => true, 'missing' => false] as $flag => $shown) {
+            foreach ([QuoteData::from($payload($flag)), QuoteData::from(json_encode($payload($flag)))] as $quote) {
+                $shown
+                    ? expect($customer($quote))->toContain('supplier.example')
+                    : expect($customer($quote))->not->toContain('supplier.example');
+            }
+        }
     });
 });

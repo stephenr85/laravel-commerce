@@ -3,6 +3,7 @@
 namespace Rushing\Commerce\Quoting\Models;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -13,7 +14,9 @@ use Throwable;
 /**
  * One revision of a kept Quote (ADR-0007, CONTEXT.md "Revision"): its number, its lines in QuoteLine form (the shop's
  * view, snapshots included), and, once sent, when it was sent and when it expires. A sent revision is frozen: saving
- * it with changed lines, or deleting it, throws {@see InvalidQuoteRecord}. Its lines are read back through the Quote
+ * it with changed lines, or deleting it, throws {@see InvalidQuoteRecord}. The freeze is held in the database, not in
+ * this instance: every update and delete is `where sent_at is null` with its row count checked, so an instance loaded
+ * before the revision was sent, or a quiet save, cannot write over it. Its lines are read back through the Quote
  * ({@see Quote::toData()}), so every check runs again; this model checks only that each stored line reads as a QuoteLine.
  * `sent_at` and `expires_at` are set only by {@see Quote::send()}.
  *
@@ -51,6 +54,41 @@ class QuoteRevision extends Model
     public function isSent(): bool
     {
         return $this->sent_at !== null;
+    }
+
+    /** Update only while the row is still unsent in the database; a frozen row refuses, whatever this instance read. */
+    protected function performUpdate(Builder $query)
+    {
+        if ($this->fireModelEvent('updating') === false) {
+            return false;
+        }
+
+        if ($this->usesTimestamps()) {
+            $this->updateTimestamps();
+        }
+
+        $dirty = $this->getDirtyForUpdate();
+
+        if (count($dirty) > 0) {
+            if ($this->setKeysForSaveQuery($query)->whereNull('sent_at')->update($dirty) !== 1) {
+                throw InvalidQuoteRecord::frozen((int) $this->getOriginal('number'));
+            }
+
+            $this->syncChanges();
+            $this->fireModelEvent('updated', false);
+        }
+
+        return true;
+    }
+
+    /** Delete only while the row is still unsent in the database. */
+    protected function performDeleteOnModel()
+    {
+        if ($this->setKeysForSaveQuery($this->newModelQuery())->whereNull('sent_at')->delete() !== 1) {
+            throw InvalidQuoteRecord::frozen((int) $this->getOriginal('number'));
+        }
+
+        $this->exists = false;
     }
 
     protected static function booted(): void

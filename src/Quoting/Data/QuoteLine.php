@@ -40,7 +40,7 @@ class QuoteLine extends Data implements SchemaIdentity
      */
     public ?QuoteLineSnapshot $snapshot = null;
 
-    /** Whether the Customer sees the snapshot's supplier link (version 3). Nothing else of the snapshot ever reaches them. */
+    /** Whether the Customer sees the snapshot's supplier link (version 3): true or false only, never coerced. Nothing else of the snapshot ever reaches them. */
     public bool $showSourceUrl = false;
 
     /**
@@ -61,7 +61,8 @@ class QuoteLine extends Data implements SchemaIdentity
         // See the property; an empty key is no key. The quote checks the target.
         ?string $rollsInto = null,
         ?QuoteLineSnapshot $snapshot = null,
-        bool $showSourceUrl = false,
+        // Read strictly: a payload's "false", "0" or 1 is refused, not coerced, since a coerced "false" would show the link.
+        mixed $showSourceUrl = false,
         ?string $sourceUrl = null,
     ) {
         if (trim($key) === '') {
@@ -79,6 +80,10 @@ class QuoteLine extends Data implements SchemaIdentity
         }
 
         $this->snapshot = $snapshot?->copy();
+        if (! is_bool($showSourceUrl)) {
+            throw InvalidQuote::flag($key, get_debug_type($showSourceUrl));
+        }
+
         $this->showSourceUrl = $showSourceUrl;
         $this->sourceUrl = $sourceUrl === '' ? null : $sourceUrl;
 
