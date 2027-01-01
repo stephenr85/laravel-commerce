@@ -1,4 +1,4 @@
-> You are in **rushing/laravel-commerce** — the shared money-in engine for the ecosystem: a neutral Order -> Payment -> Receipt -> Purchase primitive behind a fake|stripe driver seam, plus billing composition, spend gating, credit/wallet, gifting, and a catalog.
+> You are in **rushing/laravel-commerce** — the shared money-in engine for the ecosystem: a neutral Order -> Payment -> Receipt -> Purchase primitive behind a fake|stripe driver seam, plus billing composition, spend gating, credit/wallet, gifting, a catalog, and sourcing (catalog items, suppliers, exchange rates).
 
 Consumed directly by splicewire-app and every satellite. Never merchant-of-record.
 

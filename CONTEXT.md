@@ -40,7 +40,8 @@ binds a Customer to one and may override its components.
 _Avoid_: package, tier (tier = a Plan's rung, not a synonym)
 
 **Price**:
-The Money charged for an Offer or one of a Plan's components, resolved by a pricing strategy.
+The Money charged for an Offer or one of a Plan's components, resolved by a pricing strategy. A Price
+is the Customer's side; what the Merchant pays a Supplier is a Cost.
 _Avoid_: rate, cost
 
 **Discount**:
@@ -66,7 +67,8 @@ metered total rounds once into a chargeable Money amount (ADR-0002).
 _Avoid_: item, row, BillingLineItem
 
 **Money**:
-An immutable amount as minor units plus a currency.
+An immutable amount as minor units plus a currency. It carries both sides: a Price is the
+Customer's, a Cost the Merchant's.
 _Avoid_: price, amount, cost
 
 **Cadence**:
@@ -229,6 +231,50 @@ _Avoid_: claim (claim = one step; redemption is the whole lifecycle), activation
 **Beneficiary**:
 The party a Purchase is *for*, when not the Customer who paid.
 _Avoid_: recipient, giftee
+
+### Sourcing
+
+What a Merchant buys, kept beside what it sells: the items it keeps a record of, the Suppliers it
+buys them from and what each charges. Opt-in: a host that publishes none of its migrations sees no
+change (ADR-0005). Categories are an opaque `category_ref` the host maps to its own taxonomy.
+
+**CatalogItem**:
+A thing a Merchant keeps a record of, by its own SKU, with a brand and the manufacturer's part
+number. Not an Offer: a CatalogItem says what the thing is, not that it is for sale at a Price.
+_Avoid_: product, part, SKU (the SKU is a field of it), Offer
+
+**CatalogItemVariant**:
+A Customer's choice within one CatalogItem, such as a size or a colour. Never a Supplier: who sells
+the item is a SupplierListing.
+_Avoid_: option, reseller
+
+**Supplier**:
+A business the Merchant buys from.
+_Avoid_: reseller, vendor, distributor
+
+**SupplierListing**:
+One Supplier's offer of one CatalogItem, or of one of its variants: the Supplier's part number, the
+URL, the Cost and the date it was checked. A way to buy, not a place stock sits.
+_Avoid_: reseller offer, Offer
+
+**Cost**:
+What the Merchant pays a Supplier, as Money. Not a Price, which is what a Customer pays; not the
+metering plane's fractional USD either (see Cost-of-goods metering).
+_Avoid_: price, rate
+
+**Alternative**:
+Two CatalogItems the Merchant treats as interchangeable, such as two brands of one part.
+_Avoid_: substitute, variant
+
+**ExchangeRate**:
+How many units of one currency buy one unit of another, as of a time, from a named source. Kept as
+a decimal string, never a float.
+_Avoid_: fx, conversion
+
+**Normalised cost**:
+A SupplierListing's Cost converted to the Merchant's currency at read time, over an ExchangeRate.
+Computed, never stored.
+_Avoid_: converted price
 
 ## Related concepts this context does NOT own
 
