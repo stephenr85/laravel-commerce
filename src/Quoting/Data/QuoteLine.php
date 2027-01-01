@@ -25,7 +25,13 @@ class QuoteLine extends Data implements SchemaIdentity
 
     public readonly Money $amount;
 
-    public readonly ?string $rollsInto;
+    /**
+     * The key of another line of the same quote this line rolls into in the customer view; null to show it. Added in
+     * version 2 with a property default, so the schema does not require it and a version 1 payload reads in with null.
+     * Not readonly, because a readonly property takes no default; a Quote rebuilds and re-checks it when it is built
+     * ({@see Quote::__construct()}), as it does the Money.
+     */
+    public ?string $rollsInto = null;
 
     public function __construct(
         public readonly string $key,
@@ -35,8 +41,7 @@ class QuoteLine extends Data implements SchemaIdentity
         Money $amount,
         public readonly ?string $taxCode = null,
         public readonly QuoteLineSource $source = new QuoteLineSource,
-        // The key of another line of the same quote this line rolls into in the customer view; null to show it.
-        // An empty key is no key. The quote checks the target (Quote::__construct()).
+        // See the property; an empty key is no key. The quote checks the target.
         ?string $rollsInto = null,
     ) {
         if (trim($key) === '') {
@@ -119,8 +124,12 @@ class QuoteLine extends Data implements SchemaIdentity
         return 'commerce/quote-line';
     }
 
+    /**
+     * Version 2 (sourcing 10): gained `rollsInto`, additive, nullable and defaulted, so the v1 -> v2 step is the identity
+     * on a stored payload: a v1 line reads in showing on its own. v1 stays frozen as written.
+     */
     public static function schemaVersion(): int
     {
-        return 1;
+        return 2;
     }
 }

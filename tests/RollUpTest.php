@@ -9,12 +9,15 @@ use Rushing\Commerce\Exceptions\InvalidQuote;
 use Rushing\Commerce\Exceptions\InvalidRollUp;
 use Rushing\Commerce\Exceptions\RollUpCurrencyMismatch;
 use Rushing\Commerce\Exceptions\RollUpNested;
+use Rushing\Commerce\Exceptions\RollUpOutOfRange;
+use Rushing\Commerce\Exceptions\RollUpTargetAmbiguous;
 use Rushing\Commerce\Exceptions\RollUpTargetMissing;
 use Rushing\Commerce\Exceptions\RollUpTaxCodeMismatch;
 use Rushing\Commerce\Quoting\Data\Quote;
 use Rushing\Commerce\Quoting\Data\QuoteLine;
 use Rushing\Commerce\Quoting\Data\QuoteLineSource;
 use Rushing\Commerce\Quoting\Models\FeeTemplate;
+use Schemastud\DataSchemas\Generators\JsonSchemaGenerator;
 
 /**
  * Sourcing 10: roll-ups and fee templates (ADR-0006, CONTEXT.md "Roll-up", "Fee template"). A rolled-in line leaves
@@ -138,6 +141,28 @@ describe('the customer view', function () {
             ->and($shop[0])->not->toBe($quote->lines[0]);
     });
 
+    it('carries no source to the Customer, on a plain line or a target, serialized too, while the shop view keeps them', function () {
+        $listing = '0195f0a8-0000-7000-8000-0000000000b1';
+        $item = '0195f0a8-0000-7000-8000-00000000000a';
+        $quote = new Quote('merchant-a', 'USD', [
+            QuoteLine::for('parts', 'Replacement part', Money::of(1000, 'USD'), 2, source: QuoteLineSource::catalogItem($item)),
+            QuoteLine::for('supplies', 'Shop supplies', Money::of(500, 'USD'), source: QuoteLineSource::supplierListing($listing)),
+            QuoteLine::for('env-fee', 'Environmental fee', Money::of(1, 'USD'), source: QuoteLineSource::supplierListing($listing), rollsInto: 'supplies'),
+        ]);
+        $view = $quote->customerLines();
+        $serialized = json_encode(array_map(fn (QuoteLine $l) => $l->toArray(), $view));
+
+        expect(array_map(fn (QuoteLine $l) => $l->source->toArray(), $view))->toBe([
+            ['kind' => 'none', 'id' => null],
+            ['kind' => 'none', 'id' => null],
+        ])
+            ->and($serialized)->not->toContain($listing)->not->toContain($item)->not->toContain('catalog_item')->not->toContain('supplier_listing')
+            ->and(array_map(fn (QuoteLine $l) => $l->source->id, $quote->shopLines()))->toBe([$item, $listing, $listing])
+            ->and(json_encode(array_map(fn (QuoteLine $l) => $l->toArray(), $quote->shopLines())))->toContain($listing)
+            ->and($view[0]->amount->minorUnits)->toBe(2000)
+            ->and($view[1]->amount->minorUnits)->toBe(501);
+    });
+
     it('hands out Money of its own in both views', function () {
         $quote = ruPartsSuppliesFee();
         $quote->customerLines()[1]->amount->minorUnits = 1;
@@ -214,15 +239,55 @@ describe('the roll-up rules', function () {
         $nested['lines'][1]['rollsInto'] = 'parts'; // supplies takes env-fee and now rolls into parts
         $tax = ruPartsSuppliesFee()->toArray();
         $tax['lines'][2]['taxCode'] = 'txcd_10000000';
+        $currency = ruPartsSuppliesFee()->toArray();
+        $currency['lines'][2]['unitAmount']['currency'] = 'EUR'; // both Money of the fee, so the line itself is sound
+        $currency['lines'][2]['amount']['currency'] = 'EUR';
+        $self = ruPartsSuppliesFee()->toArray();
+        $self['lines'][2]['rollsInto'] = 'env-fee';
+        $cycle = ruPartsSuppliesFee()->toArray();
+        $cycle['lines'][1]['rollsInto'] = 'env-fee'; // supplies -> env-fee -> supplies
+        $cycle['lines'][0]['rollsInto'] = null;
 
         [$payload, $exception] = [
             'missing' => [$missing, RollUpTargetMissing::class],
             'nested' => [$nested, RollUpNested::class],
+            'self' => [$self, RollUpNested::class],
+            'cycle' => [$cycle, RollUpNested::class],
+            'currency' => [$currency, RollUpCurrencyMismatch::class],
             'tax code' => [$tax, RollUpTaxCodeMismatch::class],
         ][$case];
 
         expect(fn () => Quote::from($json ? json_encode($payload) : $payload))->toThrow($exception);
-    })->with(['missing', 'nested', 'tax code'])->with(['array' => false, 'JSON' => true]);
+    })->with(['missing', 'nested', 'self', 'cycle', 'currency', 'tax code'])->with(['array' => false, 'JSON' => true]);
+
+    it('names a cross-currency roll-up through Quote::from as that, not as the quote currency', function (bool $json) {
+        $payload = ruPartsSuppliesFee()->toArray();
+        $payload['lines'][2]['unitAmount']['currency'] = 'EUR';
+        $payload['lines'][2]['amount']['currency'] = 'EUR';
+
+        expect(fn () => Quote::from($json ? json_encode($payload) : $payload))
+            ->toThrow(RollUpCurrencyMismatch::class, 'Quote line [env-fee] is in EUR and rolls into [supplies], in USD');
+    })->with(['array' => false, 'raw JSON' => true]);
+
+    it('refuses a roll-up whose sum an InvoiceLine could not extend, and takes one at the limit', function () {
+        $limit = Quote::ROLL_UP_LIMIT;
+        $big = fn (int $a, int $b) => new Quote('merchant-a', 'USD', [
+            QuoteLine::for('service', 'General service', Money::of($a, 'USD')),
+            QuoteLine::for('fee', 'Handling', Money::of($b, 'USD'), rollsInto: 'service'),
+        ]);
+
+        expect(fn () => $big(250_000_000_000_000, 250_000_000_000_000))->toThrow(RollUpOutOfRange::class, 'Quote line [service]')
+            ->and(fn () => $big(-250_000_000_000_000, -250_000_000_000_000))->toThrow(RollUpOutOfRange::class)
+            ->and(fn () => $big($limit, 1))->toThrow(RollUpOutOfRange::class)
+            ->and(RollUpOutOfRange::class)->toExtend(InvalidRollUp::class);
+
+        $atLimit = $big($limit - 1, 1);
+        $invoice = ruInvoice($atLimit);
+
+        expect($atLimit->customerLines()[0]->amount->minorUnits)->toBe($limit)
+            ->and($invoice->total->minorUnits)->toBe($limit)
+            ->and($invoice->chargeableMeteredAmounts())->toBe([]);
+    });
 
     it('round-trips rollsInto through an array and JSON, and reads an empty key as none', function () {
         $quote = ruPartsSuppliesFee();
@@ -232,11 +297,49 @@ describe('the roll-up rules', function () {
             ->and(QuoteLine::for('a', 'One', Money::of(1, 'USD'), rollsInto: '')->rollsInto)->toBeNull();
     });
 
-    it('carries rollsInto through a rebuilt line and keeps it readonly', function () {
+    it('carries rollsInto through a rebuilt line, and re-checks one written to before the quote is built', function () {
         $line = QuoteLine::for('fee', 'Handling', Money::of(1, 'USD'), rollsInto: 'supplies');
+        $supplies = QuoteLine::for('supplies', 'Shop supplies', Money::of(500, 'USD'));
 
-        expect($line->rebuilt()->rollsInto)->toBe('supplies')
-            ->and(fn () => $line->rollsInto = null)->toThrow(Error::class);
+        expect($line->rebuilt()->rollsInto)->toBe('supplies');
+
+        $line->rollsInto = 'nowhere';
+
+        expect(fn () => new Quote('merchant-a', 'USD', [$supplies, $line]))->toThrow(RollUpTargetMissing::class, '[nowhere]');
+
+        $line->rollsInto = 'fee';
+
+        expect(fn () => new Quote('merchant-a', 'USD', [$supplies, $line]))->toThrow(RollUpNested::class);
+    });
+
+    it('keeps the quote it built as checked when a line given to it is written to afterwards', function () {
+        $fee = QuoteLine::for('fee', 'Handling', Money::of(1, 'USD'), rollsInto: 'supplies');
+        $quote = new Quote('merchant-a', 'USD', [QuoteLine::for('supplies', 'Shop supplies', Money::of(500, 'USD')), $fee]);
+
+        $fee->rollsInto = null;
+
+        expect($quote->lines[1]->rollsInto)->toBe('supplies')
+            ->and($quote->customerLines())->toHaveCount(1);
+    });
+
+    it('is commerce/quote-line v2 and commerce/quote v2, reads a v1 payload with rollsInto null, and does not require it', function () {
+        $v1Line = [
+            'key' => 'labour', 'description' => 'Fitting', 'quantity' => 1.5,
+            'unitAmount' => ['minorUnits' => 9500, 'currency' => 'USD'], 'amount' => ['minorUnits' => 14250, 'currency' => 'USD'],
+            'taxCode' => null, 'source' => ['kind' => 'none', 'id' => null],
+        ];
+        $v1Quote = ['merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [$v1Line], 'attributes' => []];
+        $lineSchema = (new JsonSchemaGenerator)->generate(new ReflectionClass(QuoteLine::class));
+        $quoteSchema = (new JsonSchemaGenerator)->generate(new ReflectionClass(Quote::class));
+
+        expect(QuoteLine::schemaVersion())->toBe(2)
+            ->and(Quote::schemaVersion())->toBe(2)
+            ->and(QuoteLine::from($v1Line)->rollsInto)->toBeNull()
+            ->and(Quote::from($v1Quote)->lines[0]->rollsInto)->toBeNull()
+            ->and(Quote::from(json_encode($v1Quote))->customerLines()[0]->amount->minorUnits)->toBe(14250)
+            ->and($lineSchema['properties'])->toHaveKey('rollsInto')
+            ->and($lineSchema['required'])->not->toContain('rollsInto')
+            ->and($quoteSchema['properties']['lines']['items']['$ref'])->toEndWith('/commerce/quote-line/2');
     });
 
     it('re-checks a rebuilt line whose Money was written to before the quote was built', function () {
@@ -298,6 +401,20 @@ describe('a fee template', function () {
             ->and(fn () => $template->toQuoteLine('fee'))->toThrow(RollUpTargetMissing::class);
     });
 
+    it('refuses two lines of its description that could take it, in either order, rather than pick by order', function (bool $reversed) {
+        $template = ruTemplate();
+        $lines = [
+            QuoteLine::for('supplies-a', 'Shop supplies', Money::of(500, 'USD')),
+            QuoteLine::for('supplies-b', 'Shop supplies', Money::of(700, 'USD'), taxCode: 'txcd_20030000'),
+        ];
+        $lines = $reversed ? array_reverse($lines) : $lines;
+
+        expect(fn () => $template->toQuoteLine('fee', $lines))
+            ->toThrow(RollUpTargetAmbiguous::class, '2 lines are so described')
+            ->and(RollUpTargetAmbiguous::class)->toExtend(InvalidRollUp::class)
+            ->and(RollUpTargetAmbiguous::class)->not->toExtend(RollUpTargetMissing::class);
+    })->with(['in order' => false, 'reversed' => true]);
+
     it('stores the amount as whole minor units and an upper-case code, and reads fresh Money every time', function () {
         $template = ruTemplate(['amount' => new Money(1250, 'eur')]);
         $fresh = $template->fresh();
@@ -324,6 +441,7 @@ describe('a fee template', function () {
         'none' => [['currency' => 'USD'], 'integer'],
         'lower-case' => [['amount_minor_units' => 100, 'currency' => 'usd'], 'upper-case'],
         'four letters' => [['amount_minor_units' => 100, 'currency' => 'USDX'], 'upper-case'],
+        'a trailing newline' => [['amount_minor_units' => 100, 'currency' => "USD\n"], 'upper-case'],
     ]);
 
     it('refuses a non-Money amount', function () {

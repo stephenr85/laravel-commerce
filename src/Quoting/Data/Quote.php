@@ -7,6 +7,7 @@ use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Exceptions\InvalidQuote;
 use Rushing\Commerce\Exceptions\RollUpCurrencyMismatch;
 use Rushing\Commerce\Exceptions\RollUpNested;
+use Rushing\Commerce\Exceptions\RollUpOutOfRange;
 use Rushing\Commerce\Exceptions\RollUpTargetMissing;
 use Rushing\Commerce\Exceptions\RollUpTaxCodeMismatch;
 use Schemastud\DataSchemas\Contracts\SchemaIdentity;
@@ -32,6 +33,12 @@ use Spatie\LaravelData\Data;
  */
 class Quote extends Data implements SchemaIdentity
 {
+    /**
+     * The largest magnitude, in minor units, a line and its roll-ups may sum to: what `InvoiceLine::extend` can take
+     * at quantity 1 without its scaled, doubled intermediate leaving a 64-bit integer.
+     */
+    public const ROLL_UP_LIMIT = 461_168_601_842_738; // intdiv(PHP_INT_MAX - 10_000, 20_000)
+
     public readonly string $currency;
 
     /** @var list<QuoteLine> */
@@ -88,6 +95,21 @@ class Quote extends Data implements SchemaIdentity
             }
         }
 
+        // Each target's customer-view amount must still extend as an InvoiceLine at quantity 1.
+        foreach ($byKey as $target) {
+            $sum = $target->amount->minorUnits;
+
+            foreach ($byKey as $line) {
+                if ($line->rollsInto === $target->key) {
+                    $sum += $line->amount->minorUnits; // an int overflow turns the sum into a float, refused below
+                }
+            }
+
+            if (! is_int($sum) || abs($sum) > self::ROLL_UP_LIMIT) {
+                throw RollUpOutOfRange::for($target->key, self::ROLL_UP_LIMIT);
+            }
+        }
+
         foreach ($byKey as $line) {
             if ($line->unitAmount->currency !== $code) {
                 throw InvalidQuote::currency($line->key, $line->unitAmount->currency, $code);
@@ -109,7 +131,7 @@ class Quote extends Data implements SchemaIdentity
     }
 
     /**
-     * The Customer's view, in line order: a rolled-in line is left out; a line that takes roll-ups shows as quantity 1
+     * The Customer's view, in line order, with no source on any line: a rolled-in line is left out; a line that takes roll-ups shows as quantity 1
      * at a unit amount of its own amount plus every amount rolled into it, so its amount is that sum exactly and
      * rounds nowhere (two at $10.00 with a $0.01 fee rolled in is one line of $20.01, never 2 x $10.005); every
      * other line is as entered. It totals {@see total()}. No line in it rolls anywhere.
@@ -133,6 +155,7 @@ class Quote extends Data implements SchemaIdentity
                 continue;
             }
 
+            // No source reaches the Customer: it names the Merchant's suppliers and catalog (ADR-0006).
             $view[] = isset($rolled[$line->key])
                 ? QuoteLine::for(
                     key: $line->key,
@@ -140,9 +163,17 @@ class Quote extends Data implements SchemaIdentity
                     unitAmount: new Money($line->amount->minorUnits + $rolled[$line->key], $this->currency),
                     quantity: 1,
                     taxCode: $line->taxCode,
-                    source: new QuoteLineSource($line->source->kind, $line->source->id),
+                    source: QuoteLineSource::none(),
                 )
-                : $line->rebuilt();
+                : new QuoteLine(
+                    key: $line->key,
+                    description: $line->description,
+                    quantity: $line->quantity,
+                    unitAmount: new Money($line->unitAmount->minorUnits, $line->unitAmount->currency),
+                    amount: new Money($line->amount->minorUnits, $line->amount->currency),
+                    taxCode: $line->taxCode,
+                    source: QuoteLineSource::none(),
+                );
         }
 
         return $view;
@@ -177,8 +208,12 @@ class Quote extends Data implements SchemaIdentity
         return 'commerce/quote';
     }
 
+    /**
+     * Version 2 (sourcing 10): its own properties are as in v1, but its lines are `commerce/quote-line/2`, which gained
+     * `rollsInto` (additive, nullable, defaulted), so the v1 -> v2 step is the identity on a stored payload.
+     */
     public static function schemaVersion(): int
     {
-        return 1;
+        return 2;
     }
 }

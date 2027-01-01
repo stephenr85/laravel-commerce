@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Exceptions\InvalidFeeTemplate;
+use Rushing\Commerce\Exceptions\RollUpTargetAmbiguous;
 use Rushing\Commerce\Exceptions\RollUpTargetMissing;
 use Rushing\Commerce\Quoting\Data\QuoteLine;
 
@@ -69,8 +70,9 @@ class FeeTemplate extends Model
 
     /**
      * This template as a Quote line keyed `$key`, at quantity 1. With no `rolls_into_name` it shows as a line of its
-     * own. With one, it rolls into the first of `$lines` (the quote's other lines) that is so described and does not
-     * itself roll in; when none is, it throws {@see RollUpTargetMissing}. The quote checks the rest when it is built.
+     * own. With one, it rolls into the one line of `$lines` (the quote's other lines) that is so described and does not
+     * itself roll in; when none is it throws {@see RollUpTargetMissing}, and when more than one is,
+     * {@see RollUpTargetAmbiguous}: line order never picks a target. The quote checks the rest when it is built.
      *
      * @param  iterable<QuoteLine>  $lines
      */
@@ -79,16 +81,19 @@ class FeeTemplate extends Model
         $target = null;
 
         if ($this->rolls_into_name !== null) {
+            $keys = [];
+
             foreach ($lines as $line) {
                 if ($line->rollsInto === null && $line->description === $this->rolls_into_name) {
-                    $target = $line->key;
-                    break;
+                    $keys[] = $line->key;
                 }
             }
 
-            if ($target === null) {
-                throw RollUpTargetMissing::named($this->name, $this->rolls_into_name);
-            }
+            $target = match (count($keys)) {
+                0 => throw RollUpTargetMissing::named($this->name, $this->rolls_into_name),
+                1 => $keys[0],
+                default => throw RollUpTargetAmbiguous::named($this->name, $this->rolls_into_name, $keys),
+            };
         }
 
         return QuoteLine::for(
@@ -147,7 +152,7 @@ class FeeTemplate extends Model
 
         $currency = $this->attributes['currency'] ?? null;
 
-        if (! is_string($currency) || preg_match('/^[A-Z]{3}$/', $currency) !== 1) {
+        if (! is_string($currency) || preg_match('/\A[A-Z]{3}\z/', $currency) !== 1) {
             throw InvalidFeeTemplate::amount(sprintf(
                 'currency is three upper-case letters; got %s',
                 is_scalar($currency) ? var_export($currency, true) : get_debug_type($currency),
