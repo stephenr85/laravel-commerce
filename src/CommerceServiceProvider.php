@@ -75,6 +75,8 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_auto_reload_configs_table',
                 'shared/create_commerce_auto_reload_attempts_table',
                 'shared/create_commerce_acp_tables',
+                'shared/create_commerce_catalog_items_table',
+                'shared/create_commerce_catalog_item_variants_table',
             ]);
     }
 

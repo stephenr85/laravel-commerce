@@ -14,6 +14,8 @@ use Rushing\Commerce\Data\SetupTicket;
 use Rushing\Commerce\Data\VaultedCustomer;
 use Rushing\Commerce\Data\VaultedPaymentMethod;
 use Rushing\Commerce\Enums\PaymentStatus;
+use Rushing\Commerce\Sourcing\Data\CatalogItem;
+use Rushing\Commerce\Sourcing\Data\CatalogItemVariant;
 use Schemastud\DataSchemas\Contracts\SchemaIdentity;
 use Spatie\LaravelData\Data;
 
@@ -36,6 +38,8 @@ it('exposes the neutral records as laravel-data with a schema identity', functio
     VaultedCustomer::class,
     SetupTicket::class,
     VaultedPaymentMethod::class,
+    CatalogItem::class,
+    CatalogItemVariant::class,
 ]);
 
 it('round-trips an Order through the data array representation', function () {

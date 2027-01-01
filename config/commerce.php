@@ -105,6 +105,8 @@ return [
         'auto_reload_attempts' => 'commerce_auto_reload_attempts',
         'acp_checkout_sessions' => 'commerce_acp_checkout_sessions',
         'acp_orders' => 'commerce_acp_orders',
+        'catalog_items' => 'commerce_catalog_items',
+        'catalog_item_variants' => 'commerce_catalog_item_variants',
     ],
 
     /*
