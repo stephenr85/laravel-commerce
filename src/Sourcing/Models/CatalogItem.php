@@ -41,4 +41,10 @@ class CatalogItem extends Model
     {
         return $this->hasMany(CatalogItemVariant::class, 'catalog_item_id');
     }
+
+    /** @return HasMany<SupplierListing, $this> */
+    public function listings(): HasMany
+    {
+        return $this->hasMany(SupplierListing::class, 'catalog_item_id');
+    }
 }

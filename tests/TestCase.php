@@ -168,5 +168,26 @@ abstract class TestCase extends Orchestra
 
             $table->unique(['catalog_item_id', 'sku']);
         });
+
+        Schema::create('commerce_suppliers', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('merchant_id')->index();
+            $table->string('name');
+            $table->string('url')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('commerce_supplier_listings', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('catalog_item_id')->index();
+            $table->uuid('catalog_item_variant_id')->nullable()->index();
+            $table->uuid('supplier_id')->index();
+            $table->string('supplier_part_number')->nullable();
+            $table->string('url')->nullable();
+            $table->bigInteger('cost_minor_units');
+            $table->char('cost_currency', 3);
+            $table->timestamp('checked_at');
+            $table->timestamps();
+        });
     }
 }

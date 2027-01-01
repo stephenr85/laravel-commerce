@@ -80,6 +80,8 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_catalog_items_table',
                 'shared/create_commerce_catalog_item_variants_table',
                 'shared/create_commerce_exchange_rates_table',
+                'shared/create_commerce_suppliers_table',
+                'shared/create_commerce_supplier_listings_table',
             ]);
     }
 

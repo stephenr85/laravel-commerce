@@ -18,6 +18,8 @@ use Rushing\Commerce\Exchange\Data\ConvertedMoney;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
 use Rushing\Commerce\Sourcing\Data\CatalogItem;
 use Rushing\Commerce\Sourcing\Data\CatalogItemVariant;
+use Rushing\Commerce\Sourcing\Data\Supplier;
+use Rushing\Commerce\Sourcing\Data\SupplierListing;
 use Schemastud\DataSchemas\Contracts\SchemaIdentity;
 use Spatie\LaravelData\Data;
 
@@ -42,6 +44,8 @@ it('exposes the neutral records as laravel-data with a schema identity', functio
     VaultedPaymentMethod::class,
     CatalogItem::class,
     CatalogItemVariant::class,
+    Supplier::class,
+    SupplierListing::class,
     ExchangeRate::class,
     ConvertedMoney::class,
 ]);

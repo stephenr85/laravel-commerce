@@ -123,6 +123,8 @@ return [
         'acp_checkout_sessions' => 'commerce_acp_checkout_sessions',
         'acp_orders' => 'commerce_acp_orders',
         'exchange_rates' => 'commerce_exchange_rates',
+        'suppliers' => 'commerce_suppliers',
+        'supplier_listings' => 'commerce_supplier_listings',
         'catalog_items' => 'commerce_catalog_items',
         'catalog_item_variants' => 'commerce_catalog_item_variants',
     ],
