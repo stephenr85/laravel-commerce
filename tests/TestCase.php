@@ -199,5 +199,19 @@ abstract class TestCase extends Orchestra
 
             $table->unique(['merchant_id', 'category_ref']);
         });
+
+        Schema::create('commerce_fee_templates', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('merchant_id');
+            $table->string('name');
+            $table->text('description');
+            $table->bigInteger('amount_minor_units');
+            $table->char('currency', 3);
+            $table->string('tax_code')->nullable();
+            $table->string('rolls_into_name')->nullable();
+            $table->timestamps();
+
+            $table->unique(['merchant_id', 'name']);
+        });
     }
 }

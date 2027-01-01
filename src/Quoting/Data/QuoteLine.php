@@ -25,6 +25,8 @@ class QuoteLine extends Data implements SchemaIdentity
 
     public readonly Money $amount;
 
+    public readonly ?string $rollsInto;
+
     public function __construct(
         public readonly string $key,
         public readonly string $description,
@@ -33,10 +35,15 @@ class QuoteLine extends Data implements SchemaIdentity
         Money $amount,
         public readonly ?string $taxCode = null,
         public readonly QuoteLineSource $source = new QuoteLineSource,
+        // The key of another line of the same quote this line rolls into in the customer view; null to show it.
+        // An empty key is no key. The quote checks the target (Quote::__construct()).
+        ?string $rollsInto = null,
     ) {
         if (trim($key) === '') {
             throw InvalidQuote::blankKey();
         }
+
+        $this->rollsInto = $rollsInto === '' ? null : $rollsInto;
 
         if (strtoupper($unitAmount->currency) !== strtoupper($amount->currency)) {
             throw InvalidQuote::lineCurrencies($key, $unitAmount->currency, $amount->currency);
@@ -60,6 +67,7 @@ class QuoteLine extends Data implements SchemaIdentity
         float $quantity = 1,
         ?string $taxCode = null,
         ?QuoteLineSource $source = null,
+        ?string $rollsInto = null,
     ): self {
         return new self(
             key: $key,
@@ -69,6 +77,7 @@ class QuoteLine extends Data implements SchemaIdentity
             amount: InvoiceLine::extend($unitAmount, $quantity),
             taxCode: $taxCode,
             source: $source ?? QuoteLineSource::none(),
+            rollsInto: $rollsInto,
         );
     }
 
@@ -86,6 +95,7 @@ class QuoteLine extends Data implements SchemaIdentity
             amount: new Money($this->amount->minorUnits, $this->amount->currency),
             taxCode: $this->taxCode,
             source: new QuoteLineSource($this->source->kind, $this->source->id),
+            rollsInto: $this->rollsInto,
         );
     }
 

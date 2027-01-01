@@ -290,14 +290,29 @@ _Avoid_: estimate, proposal, bid; job, work order (the host's words for what is 
 **Quote line**:
 One line of a Quote: a key unique in its quote, a description, a quantity (fractional for hours), a
 unit amount, and the amount, which is always quantity x unit amount as an InvoiceLine figures it. It
-may carry a tax code, and a source: the SupplierListing or CatalogItem it was figured from, or none
-(time, a one-off).
+may carry a tax code, a source (the SupplierListing or CatalogItem it was figured from, or none:
+time, a one-off), and the key of the line it rolls into.
 _Avoid_: line item (the checkout line), InvoiceLine (what it becomes)
 
+**Roll-up**:
+A Quote line shown to the Customer inside another line of its quote instead of on its own: a fee
+folded into a general service or handling line. One level only: a line that rolls in takes no
+roll-ups. The line and the one it rolls into share currency and tax code. The Merchant still sees
+every line as entered (the shop lines).
+_Avoid_: bundle, package (a Catalog grouping); discount (a roll-up never changes the total)
+
 **Customer view**:
-A Quote as the Customer sees it: one InvoiceLine for each Quote line, in order, with no source. An
-Invoice of them passes the Invoice's check and totals the Quote's total.
+A Quote as the Customer sees it, in order, with no source: a rolled-in line is left out, a line that
+takes roll-ups shows at quantity 1 for its own amount plus everything rolled into it, and every
+other line is as entered. An Invoice of its InvoiceLines passes the Invoice's check and totals the
+Quote's total, which the shop lines total too.
 _Avoid_: quote (the whole Quote, sources and all), invoice (issued from it by the host)
+
+**Fee template**:
+A Merchant's named, fixed fee (description, amount, tax code) kept to be added to quotes as a Quote
+line, shown on its own or rolled by default into the line its roll-into name describes. Fixed
+amounts only.
+_Avoid_: surcharge rule, percentage fee (not held); charge (a rail word)
 
 ## Related concepts this context does NOT own
 
