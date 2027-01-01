@@ -2,7 +2,7 @@
 title: Exchange-rate drivers
 segment: commerce.exchange.drivers
 nav_order: 60
-excerpt: Where a currency conversion reads its rates (fixed, table), as the factories that build them.
+excerpt: Where a currency conversion reads its rates (fixed, table, swap), as the factories that build them.
 ---
 
 # Exchange-rate drivers
@@ -27,7 +27,7 @@ asks it for a rate; the driver is the only part of a conversion that knows where
 
 ## What ships
 
-Two drivers are registered when `ExchangeRatesManager` is constructed:
+Three drivers are registered when `ExchangeRatesManager` is constructed:
 
 - **`fixed`** reads rates written in config, `commerce.exchange.fixed`, as decimal strings:
   `['EUR' => ['USD' => '1.0832']]`. Each is as of now, from the source `config`. A float is refused.
@@ -38,6 +38,33 @@ Two drivers are registered when `ExchangeRatesManager` is constructed:
   decimal(24,12); a rate that would not fit is refused when it is recorded.
   `ExchangeRateRecorder::record()` writes rows, so a host fills the table from any feed; recording
   the same pair, time and source again replaces the rate.
+- **`swap`** fetches through [florianv/swap](https://github.com/florianv/Swap): the European Central
+  Bank, Open Exchange Rates and 30+ more providers, with fallback along a chain and an optional cache.
+  The package is **suggested, not required**. Install it with a PSR-18 HTTP client
+  (`composer require florianv/swap php-http/guzzle7-adapter`). Selecting the driver without it throws
+  `ExchangeRateFeedFailed`, naming the package. It is configured under `commerce.exchange.swap`:
+  - `providers`: swap's service names and their options, in fallback order, as `Swap\Builder::add()`
+    takes them (`['european_central_bank' => []]` by default);
+  - `options`: swap's query options, such as `cache_ttl`;
+  - `cache`: the name of a Laravel cache store for swap to cache through, or null for none.
+
+  A time of today (UTC) or later, or none, asks for the latest rate; an earlier time asks for the
+  historical rate of that date. Each rate carries the provider's date and the source
+  `swap:<provider>`, naming the provider in the chain that answered. Swap gives rates as floats: each
+  is **converted exactly** to the shortest decimal string that reads back as the same float, whatever
+  PHP's `precision` setting. A rate that is not finite and positive is refused. A pair no provider
+  supports is null. A provider failure of any other kind, such as the network or a key, throws
+  `ExchangeRateFeedFailed` rather than passing for "no rate".
+
+## Recording a snapshot
+
+`php artisan commerce:exchange-rates:record EUR/USD GBP/USD [--driver=swap]` fetches each pair
+through the configured source (or `--driver`) and writes it with `ExchangeRateRecorder`, all as of
+one instant, the start of the run. The `table` driver then answers with those rows. Every pair is
+tried. A pair with no rate, or one that fails or is refused, writes nothing and is named in the
+output; the others are written, and the command exits with failure. A mistyped pair stops the run
+before anything is fetched. The package schedules nothing; a host schedules the command, for
+example daily.
 
 ## Selecting a driver
 

@@ -186,6 +186,7 @@ class CommerceServiceProvider extends PackageServiceProvider
 
             $this->commands([
                 Console\StripeListenCommand::class,
+                Console\RecordExchangeRatesCommand::class,
             ]);
         }
 

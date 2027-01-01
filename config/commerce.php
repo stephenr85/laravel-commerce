@@ -97,13 +97,25 @@ return [
     | Where a currency conversion reads its rates (ADR-0005). `fixed` reads the
     | rates written below, as decimal strings: ['EUR' => ['USD' => '1.0832']].
     | `table` reads the exchange_rates table (publish its migration), filled by
-    | ExchangeRateRecorder from any feed. A host may bind its own
+    | ExchangeRateRecorder from any feed, such as the
+    | commerce:exchange-rates:record command. `swap` fetches through
+    | florianv/swap (suggested, not required). A host may bind its own
     | ExchangeRateSource instead.
     |
     */
     'exchange' => [
         'driver' => env('COMMERCE_EXCHANGE_DRIVER', 'fixed'),
         'fixed' => [],
+        // The `swap` driver (florianv/swap, suggested): swap's providers and their options, in
+        // fallback order, as Swap\Builder::add() takes them; swap's query options; and a Laravel
+        // cache store for swap to cache through, or null for none.
+        'swap' => [
+            'providers' => [
+                'european_central_bank' => [],
+            ],
+            'options' => [],
+            'cache' => null,
+        ],
     ],
 
     /*

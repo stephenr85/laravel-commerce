@@ -275,6 +275,14 @@ dataset('exchange-rate drivers', [
 
         return app(ExchangeRatesManager::class)->driver('table');
     }],
+    'swap' => [function (): ExchangeRateSource {
+        // swap's own in-memory provider: swap gives the rate as a float, which the driver converts exactly.
+        config()->set('commerce.exchange.swap', [
+            'providers' => ['array' => [['EUR/USD' => 1.0832], ['2026-12-20' => ['EUR/USD' => 1.0832]]]],
+        ]);
+
+        return app(ExchangeRatesManager::class)->driver('swap');
+    }],
 ]);
 
 describe('every exchange-rate driver', function () {
@@ -310,12 +318,13 @@ describe('the manager', function () {
         expect(app(ExchangeRatesManager::class)->driver())->toBeInstanceOf(TableRates::class);
     });
 
-    it('reports the two shipped drivers as factories, building none to list them', function () {
+    it('reports the three shipped drivers as factories, building none to list them', function () {
         $manager = app(ExchangeRatesManager::class);
 
         expect(array_map(strval(...), $manager->keys()))->toBe([
             'commerce.exchange.drivers.fixed',
             'commerce.exchange.drivers.table',
+            'commerce.exchange.drivers.swap',
         ])->and($manager->resolve('fixed'))->toBeInstanceOf(Closure::class);
     });
 

@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
 use Rushing\Commerce\Exchange\Drivers\FixedRates;
+use Rushing\Commerce\Exchange\Drivers\SwapExchangeRates;
 use Rushing\Commerce\Exchange\Drivers\TableRates;
 use Rushing\Popcorn\Registries\Authorizer;
 use Rushing\Popcorn\Registries\BasicRegistry;
@@ -38,7 +39,7 @@ use Rushing\Popcorn\Registries\RegistryKey;
     entryType: Closure::class,
     onKeyDuplicate: OnKeyDuplicate::Supersede,
     populationRequirement: PopulationRequirement::Optional,
-    description: 'exchange-rate drivers (fixed · table): where a currency conversion reads its rates, as the factories that build them. `commerce.exchange.driver` only SELECTS among registered drivers; a host adds its own feed with `extend()`, or binds its own ExchangeRateSource.',
+    description: 'exchange-rate drivers (fixed · table · swap): where a currency conversion reads its rates, as the factories that build them. `commerce.exchange.driver` only SELECTS among registered drivers; a host adds its own feed with `extend()`, or binds its own ExchangeRateSource.',
     order: 60,
 )]
 class ExchangeRatesManager extends Manager implements ExchangeRateSource, Gated, Registry
@@ -53,6 +54,7 @@ class ExchangeRatesManager extends Manager implements ExchangeRateSource, Gated,
 
         $this->register('fixed', fn (): FixedRates => $this->createFixedDriver(), by: 'rushing/laravel-commerce');
         $this->register('table', fn (): TableRates => $this->createTableDriver(), by: 'rushing/laravel-commerce');
+        $this->register('swap', fn (): SwapExchangeRates => $this->createSwapDriver(), by: 'rushing/laravel-commerce');
     }
 
     public function rate(string $from, string $to, ?CarbonImmutable $at = null): ?ExchangeRate
@@ -73,6 +75,12 @@ class ExchangeRatesManager extends Manager implements ExchangeRateSource, Gated,
     public function createTableDriver(): TableRates
     {
         return new TableRates;
+    }
+
+    /** Throws ExchangeRateFeedFailed, naming florianv/swap, when that suggested package is not installed. */
+    public function createSwapDriver(): SwapExchangeRates
+    {
+        return SwapExchangeRates::fromConfig((array) $this->config->get('commerce.exchange.swap', []), $this->container);
     }
 
     /**
