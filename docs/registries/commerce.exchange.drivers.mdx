@@ -45,25 +45,39 @@ Three drivers are registered when `ExchangeRatesManager` is constructed:
   `ExchangeRateFeedFailed`, naming the package. It is configured under `commerce.exchange.swap`:
   - `providers`: swap's service names and their options, in fallback order, as `Swap\Builder::add()`
     takes them (`['european_central_bank' => []]` by default);
-  - `options`: swap's query options, such as `cache_ttl`;
-  - `cache`: the name of a Laravel cache store for swap to cache through, or null for none.
+  - `options`: swap's defaults for every query, `cache_ttl` (seconds) and `cache_key_prefix`;
+  - `query`: options sent with each query, such as `cache` false to skip the cache, or `cache_ttl`;
+  - `cache`: the name of a Laravel cache store for swap to cache through, or null for none. A cached
+    rate always expires: after `cache_ttl` seconds, or 3600 when it is unset. A `cache_ttl` that is
+    null, zero or negative is refused, so a latest rate is never held and re-stamped for good;
+  - `http_client`: a container binding of a PSR-18 client, or null to discover one.
+
+  Swap's services read a response's body without its status, and the European Central Bank reads an
+  empty body as "no rate for that date". So the driver hands swap its client wrapped to fail first on
+  a status outside 2xx, an empty body or a transport error. Those fail the provider, and the chain
+  falls back to the next one.
 
   A time of today (UTC) or later, or none, asks for the latest rate; an earlier time asks for the
   historical rate of that date. Each rate carries the provider's date and the source
   `swap:<provider>`, naming the provider in the chain that answered. Swap gives rates as floats: each
   is **converted exactly** to the shortest decimal string that reads back as the same float, whatever
-  PHP's `precision` setting. A rate that is not finite and positive is refused. A pair no provider
-  supports is null. A provider failure of any other kind, such as the network or a key, throws
-  `ExchangeRateFeedFailed` rather than passing for "no rate".
+  PHP's `precision` and `serialize_precision` settings (the provider's own text cannot always be
+  recovered from the float). A rate that is not finite and positive is refused. A pair or date no
+  provider supports, in a well-formed answer, is null. A provider failure of any other kind, such as
+  the network, an HTTP error, a body that does not parse or a key, throws `ExchangeRateFeedFailed`
+  rather than passing for "no rate". Its message names the pair and the failed request without its
+  query string or credentials, where a provider key may sit, and it does not carry the provider's raw
+  exception.
 
 ## Recording a snapshot
 
 `php artisan commerce:exchange-rates:record EUR/USD GBP/USD [--driver=swap]` fetches each pair
-through the configured source (or `--driver`) and writes it with `ExchangeRateRecorder`, all as of
-one instant, the start of the run. The `table` driver then answers with those rows. Every pair is
-tried. A pair with no rate, or one that fails or is refused, writes nothing and is named in the
-output; the others are written, and the command exits with failure. A mistyped pair stops the run
-before anything is fetched. The package schedules nothing; a host schedules the command, for
+through the configured source (or `--driver`) as of one instant, the start of the run, and writes it
+with `ExchangeRateRecorder` as of that same instant. The provider's own date is not stored. The
+`table` driver then answers with those rows. Every pair is tried. A pair with no rate, one answered
+for another pair, or one that fails or is refused, writes nothing and is named in the output; the
+others are written, and the command exits with failure. A source that cannot be built (say, swap
+missing) fails every pair the same way. A mistyped pair stops the run before anything is fetched. The package schedules nothing; a host schedules the command, for
 example daily.
 
 ## Selecting a driver

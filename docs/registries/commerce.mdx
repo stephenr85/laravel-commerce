@@ -27,7 +27,8 @@ Which one you reach for:
   [`commerce.acp.feeds`](commerce.acp.feeds). Ships empty; you register one projector per catalog
   Data class.
 - **Read exchange rates from your own feed**: [`commerce.exchange.drivers`](commerce.exchange.drivers).
-  `fixed` and `table` ship registered.
+  `fixed`, `table` and `swap` ship registered. `swap` needs the optional florianv/swap package and a
+  PSR-18 HTTP client; `commerce:exchange-rates:record` snapshots any driver into the table.
 
 ## How they fit together
 

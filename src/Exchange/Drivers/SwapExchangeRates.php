@@ -10,6 +10,7 @@ use Exchanger\Exception\UnsupportedCurrencyPairException;
 use Exchanger\Exception\UnsupportedDateException;
 use Exchanger\Exception\UnsupportedExchangeQueryException;
 use Illuminate\Contracts\Container\Container;
+use Psr\Http\Client\ClientInterface;
 use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Exceptions\ExchangeRateFeedFailed;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
@@ -22,8 +23,15 @@ use Throwable;
  * {@see ExchangeRateFeedFailed::swapNotInstalled()}.
  *
  * Configured under `commerce.exchange.swap`: `providers` is swap's service names to their options, in
- * fallback order, as `Swap\Builder::add()` takes them; `options` is swap's query options (such as
- * `cache_ttl`); `cache` names a Laravel cache store to hand swap as its PSR-16 cache, or null for none.
+ * fallback order, as `Swap\Builder::add()` takes them; `options` is swap's defaults for every query
+ * (`cache_ttl`, `cache_key_prefix`); `query` is options sent with each query (`cache` false to skip
+ * the cache, `cache_ttl`); `cache` names a Laravel cache store to hand swap as its PSR-16 cache, or
+ * null for none; `http_client` names a container binding of a PSR-18 client, or null to discover one.
+ * A cache always expires: with no `cache_ttl` it is {@see self::DEFAULT_CACHE_TTL} seconds, and a
+ * `cache_ttl` that is not a positive number is refused, so a latest rate is never held for good.
+ *
+ * Swap is handed the client wrapped in {@see SwapHttpClient}, so a provider answering an HTTP error
+ * or an empty body fails rather than being parsed as an answer without the rate.
  *
  * A rate is asked for as the latest when `$at` is null or falls on today (UTC) or later, and as the
  * historical rate for `$at`'s date otherwise. It comes back with the provider's date and the source
@@ -33,19 +41,25 @@ use Throwable;
  * that reads back as the same float (what the provider printed, up to 17 significant digits), never
  * through PHP's `precision` setting, and refuses a float that is not finite and positive.
  *
- * Null when no provider supports the pair or date. A provider that fails for any other reason (the
- * network, a bad key) throws {@see ExchangeRateFeedFailed}, so an outage is never read as "no rate".
+ * Null when no provider supports the pair or date in a well-formed answer. A provider that fails for
+ * any other reason (the network, an HTTP error, a bad key, a body it cannot parse) throws
+ * {@see ExchangeRateFeedFailed}, so an outage is never read as "no rate".
  */
 class SwapExchangeRates implements ExchangeRateSource
 {
-    /** @param  object  $swap  a `Swap\Swap` */
-    public function __construct(private readonly object $swap) {}
+    public const DEFAULT_CACHE_TTL = 3600;
+
+    /**
+     * @param  object  $swap  a `Swap\Swap`
+     * @param  array<string, mixed>  $query  options sent with every query
+     */
+    public function __construct(private readonly object $swap, private readonly array $query = []) {}
 
     /**
      * Build from `commerce.exchange.swap`. `$builderClass` is swap's builder, named as a string so this
      * package never needs swap to load.
      *
-     * @param  array{providers?: array<string, array<mixed>>, options?: array<string, mixed>, cache?: string|null}  $config
+     * @param  array{providers?: array<string, array<mixed>>, options?: array<string, mixed>, query?: array<string, mixed>, cache?: string|null, http_client?: string|null}  $config
      */
     public static function fromConfig(array $config, ?Container $container = null, string $builderClass = 'Swap\\Builder'): self
     {
@@ -59,17 +73,43 @@ class SwapExchangeRates implements ExchangeRateSource
             throw ExchangeRateFeedFailed::providers();
         }
 
-        $builder = new $builderClass((array) ($config['options'] ?? []));
+        $options = (array) ($config['options'] ?? []);
+        $query = (array) ($config['query'] ?? []);
+        $cache = $config['cache'] ?? null;
 
-        foreach ($providers as $name => $options) {
-            $builder->add((string) $name, (array) $options);
+        if ($cache !== null) {
+            foreach ([$options, $query] as $set) {
+                if (array_key_exists('cache_ttl', $set) && ! (is_int($set['cache_ttl']) && $set['cache_ttl'] > 0)) {
+                    throw ExchangeRateFeedFailed::cacheTtl();
+                }
+            }
+
+            $options['cache_ttl'] ??= self::DEFAULT_CACHE_TTL;
         }
 
-        if (($config['cache'] ?? null) !== null && $container !== null) {
-            $builder->useSimpleCache($container->make('cache')->store($config['cache']));
+        $builder = new $builderClass($options);
+
+        foreach ($providers as $name => $serviceOptions) {
+            $builder->add((string) $name, (array) $serviceOptions);
         }
 
-        return new self($builder->build());
+        $builder->useHttpClient(new SwapHttpClient(self::httpClient($config['http_client'] ?? null, $container)));
+
+        if ($cache !== null && $container !== null) {
+            $builder->useSimpleCache($container->make('cache')->store($cache));
+        }
+
+        return new self($builder->build(), $query);
+    }
+
+    private static function httpClient(?string $binding, ?Container $container): ClientInterface
+    {
+        if ($binding !== null && $container !== null) {
+            return $container->make($binding);
+        }
+
+        // php-http/discovery comes with florianv/swap; named as a string so this package never needs it.
+        return ('Http\Discovery\Psr18ClientDiscovery')::find();
     }
 
     public function rate(string $from, string $to, ?CarbonImmutable $at = null): ?ExchangeRate
@@ -81,8 +121,8 @@ class SwapExchangeRates implements ExchangeRateSource
         try {
             /** @var SwapRate $rate */
             $rate = $latest
-                ? $this->swap->latest("{$from}/{$to}")
-                : $this->swap->historical("{$from}/{$to}", $at->utc()->toDateTimeImmutable());
+                ? $this->swap->latest("{$from}/{$to}", $this->query)
+                : $this->swap->historical("{$from}/{$to}", $at->utc()->toDateTimeImmutable(), $this->query);
         } catch (Throwable $e) {
             if (self::unsupported($e)) {
                 return null;
@@ -101,8 +141,9 @@ class SwapExchangeRates implements ExchangeRateSource
     }
 
     /**
-     * The shortest decimal string that reads back as exactly `$value`: the fewest significant digits
-     * (1 to 17) whose round trip gives the same float. Independent of the `precision` ini setting.
+     * The shortest decimal string that reads back as exactly `$value`, as PHP's own shortest round-trip
+     * formatting gives it (`serialize_precision` -1, set for the call and restored), written out in
+     * plain notation. Independent of the `precision` and `serialize_precision` ini settings.
      */
     public static function decimal(float $value, string $from = '?', string $to = '?', string $provider = '?'): string
     {
@@ -110,12 +151,13 @@ class SwapExchangeRates implements ExchangeRateSource
             throw ExchangeRateFeedFailed::value($from, $to, $value, $provider);
         }
 
-        for ($digits = 0; $digits <= 16; $digits++) {
-            $candidate = sprintf("%.{$digits}e", $value);
+        $before = ini_get('serialize_precision');
+        ini_set('serialize_precision', '-1');
 
-            if ((float) $candidate === $value) {
-                break;
-            }
+        try {
+            $candidate = (string) json_encode($value);
+        } finally {
+            ini_set('serialize_precision', (string) $before);
         }
 
         // Trailing zeros trimmed from the plain string: the method for it is named differently across

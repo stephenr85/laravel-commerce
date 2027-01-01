@@ -107,14 +107,19 @@ return [
         'driver' => env('COMMERCE_EXCHANGE_DRIVER', 'fixed'),
         'fixed' => [],
         // The `swap` driver (florianv/swap, suggested): swap's providers and their options, in
-        // fallback order, as Swap\Builder::add() takes them; swap's query options; and a Laravel
-        // cache store for swap to cache through, or null for none.
+        // fallback order, as Swap\Builder::add() takes them; swap's defaults for every query
+        // (cache_ttl, cache_key_prefix); options sent with each query (cache => false skips the
+        // cache); a Laravel cache store for swap to cache through, or null for none (it expires
+        // after cache_ttl seconds, 3600 if unset); and a container binding of a PSR-18 client, or
+        // null to discover one.
         'swap' => [
             'providers' => [
                 'european_central_bank' => [],
             ],
             'options' => [],
+            'query' => [],
             'cache' => null,
+            'http_client' => null,
         ],
     ],
 
