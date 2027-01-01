@@ -153,6 +153,9 @@ abstract class TestCase extends Orchestra
             $table->string('category_ref')->nullable()->index();
             $table->uuid('preferred_supplier_id')->nullable();
             $table->json('attributes')->nullable();
+            // Starting price (sourcing 12): an indicative "from" figure, both columns or neither.
+            $table->bigInteger('starting_price_minor_units')->nullable();
+            $table->char('starting_price_currency', 3)->nullable();
             $table->timestamps();
 
             $table->unique(['merchant_id', 'sku']);
@@ -164,6 +167,9 @@ abstract class TestCase extends Orchestra
             $table->string('sku');
             $table->string('name')->nullable();
             $table->json('options');
+            // Starting price (sourcing 12): an indicative "from" figure, both columns or neither.
+            $table->bigInteger('starting_price_minor_units')->nullable();
+            $table->char('starting_price_currency', 3)->nullable();
             $table->timestamps();
 
             $table->unique(['catalog_item_id', 'sku']);

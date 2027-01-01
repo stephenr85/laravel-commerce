@@ -89,6 +89,9 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_fee_templates_table',
                 'shared/create_commerce_quotes_table',
                 'shared/create_commerce_quote_revisions_table',
+                // After every create: a host that published the catalog tables before sourcing 12 gets this one new
+                // file on its next publish (an already-published name is reused and never rerun).
+                'shared/add_commerce_catalog_starting_price_columns',
             ]);
     }
 

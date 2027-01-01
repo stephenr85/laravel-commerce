@@ -7,11 +7,14 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Rushing\Commerce\Data\Money;
+use Rushing\Commerce\Sourcing\Models\Concerns\HasStartingPrice;
 
 /**
  * A thing a Merchant keeps a record of, by its own SKU, with a brand and the manufacturer's part
  * number (CONTEXT.md, Sourcing). Not an Offer: it says what the thing is, not that it is for sale.
- * `category_ref` is opaque: the host maps it to its own taxonomy (ADR-0005).
+ * `category_ref` is opaque: the host maps it to its own taxonomy (ADR-0005). Its Starting price is an
+ * indicative "from" figure, never an Offer (HasStartingPrice).
  *
  * @property string $id
  * @property string $merchant_id
@@ -22,9 +25,12 @@ use Illuminate\Database\UniqueConstraintViolationException;
  * @property string|null $category_ref
  * @property string|null $preferred_supplier_id
  * @property array<string, mixed>|null $attributes
+ * @property int|null $starting_price_minor_units
+ * @property string|null $starting_price_currency
  */
 class CatalogItem extends Model
 {
+    use HasStartingPrice;
     use HasUuids;
 
     protected $guarded = [];
@@ -36,6 +42,12 @@ class CatalogItem extends Model
     public function getTable(): string
     {
         return config('commerce.table_names.catalog_items', 'commerce_catalog_items');
+    }
+
+    /** The item's Starting price, or null when it has none: a fresh Money on every call. */
+    public function startingPrice(): ?Money
+    {
+        return $this->ownStartingPrice();
     }
 
     /** @return HasMany<CatalogItemVariant, $this> */

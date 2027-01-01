@@ -248,6 +248,13 @@ A Customer's choice within one CatalogItem, such as a size or a colour. Never a 
 the item is a SupplierListing.
 _Avoid_: option, reseller
 
+**Starting price**:
+An indicative "from" figure on a CatalogItem or a CatalogItemVariant, as Money: what the Merchant
+says the thing starts at, for a Customer to see before anything is quoted. Never settled and never
+sold at: not a Price and not an Offer. A variant without its own shows its item's, the whole figure,
+never the variant's amount in the item's currency.
+_Avoid_: price, base price, list price
+
 **Supplier**:
 A business the Merchant buys from.
 _Avoid_: reseller, vendor, distributor

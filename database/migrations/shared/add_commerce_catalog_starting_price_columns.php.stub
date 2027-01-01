@@ -1,0 +1,67 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
+ * `vendor:publish --tag=commerce-migrations`). Sourcing 12: a Starting price on a CatalogItem and
+ * a CatalogItemVariant, `starting_price_minor_units` and `starting_price_currency`, both nullable.
+ *
+ * Why a stub of its own: the two catalog `create_*` stubs declare these columns for a fresh
+ * database, but a host that already ran them never runs them again. A republish reuses an
+ * already-published file's name, and `migrate` counts it as run. This stub has a new name, so the
+ * host's next publish stamps it and `migrate` runs it once.
+ *
+ * It only adds what is missing: a column already there (a fresh install, whose create declared it)
+ * is left as it is, and a catalog table the host never published is not created here. It is not a
+ * ConvergentTable declaration: declaring two columns would refuse the table's other NOT NULL
+ * columns as undeclared (`required-residue`). The create stub stays the one declaration of the
+ * table's shape. Nothing is backfilled: every existing row reads as having no starting price.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        foreach ($this->tables() as $table) {
+            $schema = Schema::connection($this->getConnection());
+
+            if (! $schema->hasTable($table)) {
+                continue;
+            }
+
+            $minor = ! $schema->hasColumn($table, 'starting_price_minor_units');
+            $currency = ! $schema->hasColumn($table, 'starting_price_currency');
+
+            if (! $minor && ! $currency) {
+                continue;
+            }
+
+            $schema->table($table, function (Blueprint $blueprint) use ($minor, $currency): void {
+                if ($minor) {
+                    $blueprint->bigInteger('starting_price_minor_units')->nullable();
+                }
+
+                if ($currency) {
+                    $blueprint->char('starting_price_currency', 3)->nullable();
+                }
+            });
+        }
+    }
+
+    /**
+     * Leaves the columns. On a fresh install they are the create stub's, not this one's, and the two
+     * cases cannot be told apart from the schema; two nullable columns left behind break nothing.
+     */
+    public function down(): void {}
+
+    /** @return list<string> */
+    private function tables(): array
+    {
+        return [
+            config('commerce.table_names.catalog_items', 'commerce_catalog_items'),
+            config('commerce.table_names.catalog_item_variants', 'commerce_catalog_item_variants'),
+        ];
+    }
+};
