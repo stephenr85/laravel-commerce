@@ -116,6 +116,84 @@ describe('building a quote', function () {
     });
 });
 
+describe('a line changed after it was built', function () {
+    it('is checked again by new Quote: a changed unit amount, amount or currency throws', function (Closure $change, string $message) {
+        $line = QuoteLine::for('labour', 'Fitting', Money::of(33, 'USD'), 1.5);
+        $change($line);
+
+        expect(fn () => new Quote('merchant-a', 'USD', [$line]))->toThrow(InvalidQuote::class, $message);
+    })->with([
+        'unit amount raised' => [fn (QuoteLine $line) => $line->unitAmount->minorUnits = 44, 'says 50, and its quantity x unit amount is 66'],
+        'amount lowered' => [fn (QuoteLine $line) => $line->amount->minorUnits = 49, 'says 49'],
+        'amount in EUR' => [fn (QuoteLine $line) => $line->amount->currency = 'EUR', 'unit amount in USD and its amount in EUR'],
+        'both in EUR' => [function (QuoteLine $line) {
+            $line->unitAmount->currency = 'EUR';
+            $line->amount->currency = 'EUR';
+        }, 'EUR, on a quote in USD'],
+    ]);
+
+    it('cannot have its quantity or its Money replaced', function () {
+        $line = QuoteLine::for('labour', 'Fitting', Money::of(33, 'USD'), 1.5);
+
+        expect(fn () => $line->quantity = 2)->toThrow(Error::class, 'readonly')
+            ->and(fn () => $line->amount = Money::of(66, 'USD'))->toThrow(Error::class, 'readonly');
+    });
+
+    it('is checked again by Quote::from, given the changed line itself', function () {
+        $line = QuoteLine::for('labour', 'Fitting', Money::of(33, 'USD'), 1.5);
+        $line->unitAmount->minorUnits = 44;
+
+        Quote::from(['merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [$line]]);
+    })->throws(InvalidQuote::class, 'quantity x unit amount is 66');
+
+    it('leaves a quote built before the change as it was checked', function () {
+        $line = QuoteLine::for('labour', 'Fitting', Money::of(33, 'USD'), 1.5);
+        $quote = new Quote('merchant-a', 'USD', [$line]);
+
+        $line->unitAmount->minorUnits = 44;
+        $line->amount->currency = 'EUR';
+
+        expect($quote->lines[0]->unitAmount)->toEqual(Money::of(33, 'USD'))
+            ->and($quote->total())->toEqual(Money::of(50, 'USD'))
+            ->and(Invoice::forLines(new Customer('cust-1'), $quote->toInvoiceLines())->chargeableMeteredAmounts())->toBe([]);
+    });
+
+    it('hands out Money of its own: changing an exported line or total leaves the quote and the next projection as they were', function () {
+        $quote = qtThreeLines();
+
+        $exported = $quote->toInvoiceLines();
+        $exported[1]->amount->minorUnits = 1;
+        $exported[1]->unitPrice->currency = 'EUR';
+        $quote->total()->minorUnits = 7;
+
+        $again = $quote->toInvoiceLines();
+
+        expect($quote->total())->toEqual(Money::of(53498, 'USD'))
+            ->and($quote->lines[1]->amount)->toEqual(Money::of(14250, 'USD'))
+            ->and($again[1]->amount)->toEqual(Money::of(14250, 'USD'))
+            ->and($again[1]->unitPrice)->toEqual(Money::of(9500, 'USD'))
+            ->and(Invoice::forLines(new Customer('cust-1'), $again)->total)->toEqual($quote->total());
+    });
+});
+
+describe('a quote read from data', function () {
+    it('throws for a duplicate key or a line in another currency, from an array and from a JSON string', function (array $payload, string $message, bool $asJson) {
+        expect(fn () => Quote::from($asJson ? json_encode($payload) : $payload))->toThrow(InvalidQuote::class, $message);
+    })->with([
+        'duplicate key' => [[
+            'merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [
+                ['key' => 'labour', 'description' => 'Fitting', 'quantity' => 1, 'unitAmount' => ['minorUnits' => 9500, 'currency' => 'USD'], 'amount' => ['minorUnits' => 9500, 'currency' => 'USD']],
+                ['key' => 'labour', 'description' => 'Diagnosis', 'quantity' => 1, 'unitAmount' => ['minorUnits' => 4000, 'currency' => 'USD'], 'amount' => ['minorUnits' => 4000, 'currency' => 'USD']],
+            ],
+        ], '[labour]'],
+        'line in another currency' => [[
+            'merchantId' => 'merchant-a', 'currency' => 'USD', 'lines' => [
+                ['key' => 'freight', 'description' => 'Freight', 'quantity' => 1, 'unitAmount' => ['minorUnits' => 2000, 'currency' => 'EUR'], 'amount' => ['minorUnits' => 2000, 'currency' => 'EUR']],
+            ],
+        ], 'EUR, on a quote in USD'],
+    ])->with(['as an array' => false, 'as a JSON string' => true]);
+});
+
 describe('a line\'s source', function () {
     it('names a supplier listing, a catalog item or none, and none by default', function () {
         expect(QuoteLine::for('labour', 'Fitting', Money::of(9500, 'USD'))->source->kind)->toBe(QuoteLineSourceKind::None)
@@ -128,6 +206,16 @@ describe('a line\'s source', function () {
         expect(fn () => new QuoteLineSource(QuoteLineSourceKind::SupplierListing))->toThrow(InvalidQuote::class, 'needs the id')
             ->and(fn () => new QuoteLineSource(QuoteLineSourceKind::CatalogItem, ''))->toThrow(InvalidQuote::class, 'needs the id')
             ->and(fn () => new QuoteLineSource(QuoteLineSourceKind::None, 'x'))->toThrow(InvalidQuote::class, 'takes no id');
+    });
+
+    it('spells no source one way: an empty id on a none source is null', function () {
+        $empty = new QuoteLineSource(QuoteLineSourceKind::None, '');
+        $read = QuoteLineSource::from(['kind' => 'none', 'id' => '']);
+
+        expect($empty->toArray())->toBe(['kind' => 'none', 'id' => null])
+            ->and($read->toArray())->toBe(['kind' => 'none', 'id' => null])
+            ->and(QuoteLineSource::none()->toArray())->toBe(['kind' => 'none', 'id' => null])
+            ->and((new QuoteLineSource)->toArray())->toBe(['kind' => 'none', 'id' => null]);
     });
 
     it('does not reach the InvoiceLine', function () {

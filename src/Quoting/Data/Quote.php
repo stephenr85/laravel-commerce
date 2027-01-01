@@ -15,6 +15,10 @@ use Spatie\LaravelData\Data;
  * currency or two lines with one key, so a Quote that exists can always be invoiced: its customer view,
  * {@see toInvoiceLines()}, passes the Invoice's check, and {@see total()} is what that Invoice totals.
  *
+ * Every line is rebuilt when the quote is built ({@see QuoteLine::rebuilt()}), so a line changed after it was made,
+ * or its Money written to, is checked again; the properties are readonly, and {@see total()} and the customer view
+ * hand out Money of their own.
+ *
  * Nothing here is stored, drafted or issued: keeping a Quote and sending it are a later step (ADR-0007), and an
  * invoice draft stays the host's.
  */
@@ -24,25 +28,32 @@ class Quote extends Data implements SchemaIdentity
      * @param  array<int, QuoteLine>  $lines
      * @param  array<string, mixed>  $attributes
      */
-    public function __construct(
-        public string $merchantId,
-        public string $currency,
-        #[DataCollectionOf(QuoteLine::class)]
-        public array $lines = [],
-        public array $attributes = [],
-    ) {
-        $this->currency = strtoupper($currency);
+    public readonly string $currency;
 
-        if (preg_match('/^[A-Z]{3}$/', $this->currency) !== 1) {
+    /** @var list<QuoteLine> */
+    #[DataCollectionOf(QuoteLine::class)]
+    public readonly array $lines;
+
+    public function __construct(
+        public readonly string $merchantId,
+        string $currency,
+        array $lines = [],
+        public readonly array $attributes = [],
+    ) {
+        $code = strtoupper($currency);
+
+        if (preg_match('/^[A-Z]{3}$/', $code) !== 1) {
             throw InvalidQuote::currencyCode($currency);
         }
 
-        $this->lines = array_values($lines);
+        $rebuilt = [];
         $keys = [];
 
-        foreach ($this->lines as $line) {
-            if ($line->unitAmount->currency !== $this->currency) {
-                throw InvalidQuote::currency($line->key, $line->unitAmount->currency, $this->currency);
+        foreach (array_values($lines) as $given) {
+            $line = $given->rebuilt(); // both Money re-read, the amount re-extended, the codes upper-cased
+
+            if ($line->unitAmount->currency !== $code) {
+                throw InvalidQuote::currency($line->key, $line->unitAmount->currency, $code);
             }
 
             if (isset($keys[$line->key])) {
@@ -50,7 +61,11 @@ class Quote extends Data implements SchemaIdentity
             }
 
             $keys[$line->key] = true;
+            $rebuilt[] = $line;
         }
+
+        $this->currency = $code;
+        $this->lines = $rebuilt;
     }
 
     /** The sum of the lines' amounts, in the quote's currency; zero for a quote with no lines. */
@@ -58,7 +73,7 @@ class Quote extends Data implements SchemaIdentity
     {
         return array_reduce(
             $this->lines,
-            fn (Money $sum, QuoteLine $line): Money => $sum->plus($line->amount),
+            fn (Money $sum, QuoteLine $line): Money => $sum->plus($line->amount), // plus() returns a new Money
             Money::zero($this->currency),
         );
     }

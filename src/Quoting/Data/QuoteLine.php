@@ -16,18 +16,23 @@ use Spatie\LaravelData\Data;
  *
  * Build one with {@see for()}. The constructor takes an amount only so a line can be read back from its array, and
  * refuses one that is not the extended figure or is in another currency than the unit amount. Currency codes are
- * kept upper-cased.
+ * kept upper-cased. Its properties are readonly and {@see toInvoiceLine()} hands out Money of its own; Money's own
+ * fields are writable, though, which is why a Quote rebuilds every line it is given ({@see rebuilt()}).
  */
 class QuoteLine extends Data implements SchemaIdentity
 {
+    public readonly Money $unitAmount;
+
+    public readonly Money $amount;
+
     public function __construct(
-        public string $key,
-        public string $description,
-        public float $quantity,
-        public Money $unitAmount,
-        public Money $amount,
-        public ?string $taxCode = null,
-        public QuoteLineSource $source = new QuoteLineSource,
+        public readonly string $key,
+        public readonly string $description,
+        public readonly float $quantity,
+        Money $unitAmount,
+        Money $amount,
+        public readonly ?string $taxCode = null,
+        public readonly QuoteLineSource $source = new QuoteLineSource,
     ) {
         if (trim($key) === '') {
             throw InvalidQuote::blankKey();
@@ -41,10 +46,10 @@ class QuoteLine extends Data implements SchemaIdentity
         $this->unitAmount = new Money($unitAmount->minorUnits, strtoupper($unitAmount->currency));
         $this->amount = new Money($amount->minorUnits, strtoupper($amount->currency));
 
-        $extended = InvoiceLine::extend($unitAmount, $quantity)->minorUnits;
+        $extended = InvoiceLine::extend($this->unitAmount, $quantity)->minorUnits;
 
-        if ($amount->minorUnits !== $extended) {
-            throw InvalidQuote::amount($key, $amount->minorUnits, $extended);
+        if ($this->amount->minorUnits !== $extended) {
+            throw InvalidQuote::amount($key, $this->amount->minorUnits, $extended);
         }
     }
 
@@ -67,14 +72,34 @@ class QuoteLine extends Data implements SchemaIdentity
         );
     }
 
-    /** The InvoiceLine this line becomes: the same description, quantity, unit amount, amount and tax code. */
+    /**
+     * This line rebuilt from fresh copies of its values, through the constructor, so it is checked again: how a Quote
+     * takes a line, since the Money it holds can have been written to since the line was built.
+     */
+    public function rebuilt(): self
+    {
+        return new self(
+            key: $this->key,
+            description: $this->description,
+            quantity: $this->quantity,
+            unitAmount: new Money($this->unitAmount->minorUnits, $this->unitAmount->currency),
+            amount: new Money($this->amount->minorUnits, $this->amount->currency),
+            taxCode: $this->taxCode,
+            source: new QuoteLineSource($this->source->kind, $this->source->id),
+        );
+    }
+
+    /**
+     * The InvoiceLine this line becomes: the same description, quantity, unit amount, amount and tax code, in Money
+     * of its own, so changing the InvoiceLine changes nothing here.
+     */
     public function toInvoiceLine(): InvoiceLine
     {
         return new InvoiceLine(
             description: $this->description,
             quantity: $this->quantity,
-            unitPrice: $this->unitAmount,
-            amount: $this->amount,
+            unitPrice: new Money($this->unitAmount->minorUnits, $this->unitAmount->currency),
+            amount: new Money($this->amount->minorUnits, $this->amount->currency),
             taxCode: $this->taxCode,
         );
     }

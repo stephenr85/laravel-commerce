@@ -13,15 +13,23 @@ use Spatie\LaravelData\Data;
  */
 class QuoteLineSource extends Data implements SchemaIdentity
 {
-    public function __construct(
-        public QuoteLineSourceKind $kind = QuoteLineSourceKind::None,
-        public ?string $id = null,
-    ) {
-        $hasId = $id !== null && $id !== '';
+    public readonly QuoteLineSourceKind $kind;
 
-        if ($kind === QuoteLineSourceKind::None ? $hasId : ! $hasId) {
-            throw InvalidQuote::source($kind->value, $hasId);
+    public readonly ?string $id;
+
+    /** An empty id is no id, so a source of kind none is always `{kind: none, id: null}`. */
+    public function __construct(
+        QuoteLineSourceKind $kind = QuoteLineSourceKind::None,
+        ?string $id = null,
+    ) {
+        $id = $id === '' ? null : $id;
+
+        if ($kind === QuoteLineSourceKind::None ? $id !== null : $id === null) {
+            throw InvalidQuote::source($kind->value, $id !== null);
         }
+
+        $this->kind = $kind;
+        $this->id = $id;
     }
 
     public static function supplierListing(string $id): self
