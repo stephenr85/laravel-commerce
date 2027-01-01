@@ -2,6 +2,7 @@
 
 namespace Rushing\Commerce\Sourcing\Models;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
@@ -9,6 +10,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use InvalidArgumentException;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Exceptions\InvalidSupplierListing;
+use Rushing\Commerce\Exchange\CurrencyConverter;
+use Rushing\Commerce\Exchange\Data\ConvertedMoney;
 
 /**
  * One Supplier's offer of one CatalogItem, or of one of its variants: their part number, a URL, the
@@ -176,6 +179,22 @@ class SupplierListing extends Model
                 ];
             },
         )->withoutObjectCaching();
+    }
+
+    /**
+     * The Cost converted to `$currency` (`commerce.currency` when null) at read time, through the
+     * bound exchange-rate source; never stored (ADR-0005). A Cost already in that currency needs no
+     * rate and comes back with a null `rate`. With no rate either way it throws
+     * {@see \Rushing\Commerce\Exceptions\ExchangeRateUnavailable}. `$at` is the instant of the rate,
+     * now when null.
+     */
+    public function normalizedCost(?string $currency = null, ?CarbonImmutable $at = null): ConvertedMoney
+    {
+        return app(CurrencyConverter::class)->convert(
+            $this->cost,
+            $currency ?? (string) config('commerce.currency', 'USD'),
+            $at,
+        );
     }
 
     /** @return BelongsTo<CatalogItem, $this> */

@@ -39,6 +39,30 @@ name in its config. The finished bill is then collected through whichever driver
 rates there. The ACP feed registry stands apart: it is the discovery half
 of agentic checkout, read when the feed is served, not when money moves.
 
+## One seam that is not a registry: the supplier selector
+
+Which supplier listing a quote is figured from is one choice, not a set of named entries, so it is a
+bound contract rather than a registry. `Rushing\Commerce\Contracts\SupplierListingSelector` has one
+method, `select(CatalogItem $item, ?CatalogItemVariant $variant = null, ?string $currency = null)`,
+which returns a `SupplierSelection` (the listing, the step that decided it, its normalised cost, the
+exchange rate used and when the listing was checked), or null when there is no candidate listing.
+
+The package binds `DefaultSupplierListingSelector` with `bindIf`. Its order is the item's preferred
+supplier, then the merchant's default supplier for the item's category, then the highest normalised
+cost, with a tie going to the latest `checked_at` and then the lowest id. A listing whose currency has
+no exchange rate makes it throw `ExchangeRateUnavailable`.
+
+To replace it, bind your own implementation in a service provider's `register()` method:
+
+```php
+use Rushing\Commerce\Contracts\SupplierListingSelector;
+
+$this->app->bind(SupplierListingSelector::class, MySupplierListingSelector::class);
+```
+
+A plain `bind` wins whichever provider registers first: if yours runs first, the package's `bindIf`
+leaves it in place, and if it runs later, it replaces the package's binding.
+
 ## What a duplicate means here
 
 All five share one [**duplicate-key policy**](/beam/docs/foundations/registries#key-policies),

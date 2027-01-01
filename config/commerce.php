@@ -125,6 +125,7 @@ return [
         'exchange_rates' => 'commerce_exchange_rates',
         'suppliers' => 'commerce_suppliers',
         'supplier_listings' => 'commerce_supplier_listings',
+        'supplier_defaults' => 'commerce_supplier_defaults',
         'catalog_items' => 'commerce_catalog_items',
         'catalog_item_variants' => 'commerce_catalog_item_variants',
     ],

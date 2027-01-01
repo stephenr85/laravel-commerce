@@ -21,7 +21,9 @@ use Rushing\Commerce\Budget\BudgetGate;
 use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Contracts\MerchantResolver;
 use Rushing\Commerce\Contracts\PaymentMethodResolver;
+use Rushing\Commerce\Contracts\SupplierListingSelector;
 use Rushing\Commerce\Exchange\ExchangeRatesManager;
+use Rushing\Commerce\Sourcing\DefaultSupplierListingSelector;
 use Rushing\Commerce\Stripe\ConfigMerchantResolver;
 use Rushing\Commerce\Stripe\ConfigStripeClients;
 use Rushing\Commerce\Stripe\StripeClientFactory;
@@ -82,6 +84,7 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_exchange_rates_table',
                 'shared/create_commerce_suppliers_table',
                 'shared/create_commerce_supplier_listings_table',
+                'shared/create_commerce_supplier_defaults_table',
             ]);
     }
 
@@ -101,6 +104,10 @@ class CommerceServiceProvider extends PackageServiceProvider
         // host that binds its own ExchangeRateSource first keeps it.
         $this->app->singleton(ExchangeRatesManager::class);
         $this->app->bindIf(ExchangeRateSource::class, fn ($app) => $app->make(ExchangeRatesManager::class));
+
+        // Sourcing's selection seam (ADR-0005): which listing a quote is figured from. bindIf, so a host
+        // that binds its own SupplierListingSelector keeps it.
+        $this->app->bindIf(SupplierListingSelector::class, DefaultSupplierListingSelector::class);
 
         $this->app->singleton(PricingStrategyRegistry::class);
         $this->app->singleton(ComponentRegistry::class);

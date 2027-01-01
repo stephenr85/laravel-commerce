@@ -189,5 +189,15 @@ abstract class TestCase extends Orchestra
             $table->timestamp('checked_at');
             $table->timestamps();
         });
+
+        Schema::create('commerce_supplier_defaults', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('merchant_id');
+            $table->string('category_ref');
+            $table->uuid('supplier_id')->index();
+            $table->timestamps();
+
+            $table->unique(['merchant_id', 'category_ref']);
+        });
     }
 }

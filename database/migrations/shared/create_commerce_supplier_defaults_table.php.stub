@@ -1,0 +1,42 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Rushing\SchemaConvergence\ConvergentTable;
+
+/**
+ * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
+ * `vendor:publish --tag=commerce-migrations`). Sourcing (ADR-0005): a Merchant's default Supplier
+ * for one category, the selection's second step. One per Merchant and category.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // CONVERGENT guard (rushing/laravel-schema-convergence/docs/agents/convergent-migration-guards.convention.md):
+        // create when absent, top up when a copy already exists, throw when one exists with an
+        // incompatible column type.
+        ConvergentTable::named($this->table())
+            ->define(function (Blueprint $table): void {
+                $table->uuid('id')->primary();
+                $table->string('merchant_id');
+                $table->string('category_ref');
+                $table->uuid('supplier_id')->index();
+                $table->timestamps();
+
+                $table->unique(['merchant_id', 'category_ref']);
+            })
+            ->assert();
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists($this->table());
+    }
+
+    private function table(): string
+    {
+        return config('commerce.table_names.supplier_defaults', 'commerce_supplier_defaults');
+    }
+};
