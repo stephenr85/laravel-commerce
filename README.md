@@ -45,19 +45,25 @@ publish and never loaded from the package. They come under two tags:
 ```
 php artisan vendor:publish --tag=commerce-migrations           # the core: redemptions, credit entries, auto-reload, ACP
 php artisan vendor:publish --tag=commerce-sourcing-migrations  # sourcing and quoting: catalog, suppliers, rates, fees, quotes
-php artisan migrate --path=database/migrations/shared
+php artisan migrate --path=database/migrations/shared   # or plain `migrate`, once `shared` is registered
 ```
 
 Publish the sourcing tag only if the host uses sourcing or quoting (ADR-0005 to 0007); without it the
 host gets none of those tables. `vendor:publish --provider="Rushing\Commerce\CommerceServiceProvider"`
 and `--all` bring both tags. A republish, plain or `--force`, reuses each published file's name, so
-`migrate` never runs a stub twice; the one new file a later version adds is what runs.
-`migrate` reads a folder without descending into it: cover `shared` by its `--path`, as above, or by
-registering that folder with the migrator (beam-tenancy's `registerSharedMigrationsPath()` does).
+`migrate` never runs a stub twice; only the files a host is missing are added and run.
+`migrate` reads a folder without descending into it, and `--path` replaces the default folder rather
+than adding to it. So a site with migrations of its own registers `shared` beside them, in a service
+provider's `boot()` (`$this->loadMigrationsFrom(database_path('migrations/shared'));`, or beam-tenancy's
+`registerSharedMigrationsPath()`), and keeps running plain `migrate`. The `--path` line above suits only
+a host whose every migration is in `shared`.
 
-A host that published the catalog tables before sourcing 12 (when they came under
-`commerce-migrations`) gets the starting-price columns from `--tag=commerce-sourcing-migrations` and a
-`migrate` of `shared`: one new file, the add stub, runs once and keeps every row.
+A host that published sourcing stubs before sourcing 13 (when they came under `commerce-migrations`)
+gets the ones it lacks from `--tag=commerce-sourcing-migrations` and `migrate`, with its rows kept:
+- one that had published all ten sourcing creates before sourcing 12 gets one file, the add stub, which
+  gives the catalog tables their starting-price columns;
+- one that published only sourcing 02's two catalog creates gets nine: the eight other creates and the
+  add stub.
 
 ## Money-in
 

@@ -2,6 +2,7 @@
 
 namespace Rushing\Commerce\Doctor\Support;
 
+use Illuminate\Support\ServiceProvider;
 use ReflectionClass;
 use Rushing\Doctor\DoctorAudit;
 use Rushing\Doctor\Finding;
@@ -29,10 +30,16 @@ use Spatie\LaravelPackageTools\PackageServiceProvider;
  * (source-text + filesystem inspection), zero semantic judgment: fails on a stray
  * `loadMigrationsFrom(` over the package's OWN vendor source, warns when `->hasMigrations(`
  * is absent, fails on a real (non-`.stub`) `.php` migration file sitting alongside the stubs, and
- * (sourcing 13) warns on a `.php.stub` whose name the provider's source never writes: with a second
- * registration beside `->hasMigrations([...])`, that call being present no longer shows every stub is
- * registered, so each stub's name (`shared/create_x_table`, as both registrations write it) is looked
- * for as a quoted string in the provider's source.
+ * (sourcing 13) warns on a `.php.stub` no registration publishes. With a second registration beside
+ * `->hasMigrations([...])`, that call being present no longer shows every stub is registered, so:
+ *
+ * - where the provider is booted in a console app (a doctor run), the stubs are compared with the
+ *   source paths it actually registered for publishing (`ServiceProvider::pathsToPublish()`), which
+ *   sees a registration that is written but never runs;
+ * - elsewhere (the provider not booted here, or no console, where nothing registers publishes) it
+ *   falls back to a missing-literal check and says so: each stub's name (`shared/create_x_table`)
+ *   must appear as a quoted string outside comments in the provider's source. That check cannot
+ *   tell a list that is used from one that is not.
  */
 final class StubMigrationsAudit implements DoctorAudit
 {
@@ -112,14 +119,21 @@ final class StubMigrationsAudit implements DoctorAudit
             }
         }
 
-        $unregistered = $this->unregisteredStubs($source, $migrationsDir);
+        $live = $this->registeredSources();
+        $unregistered = $live === null
+            ? $this->stubsNamedNowhere($source, $migrationsDir)
+            : $this->stubsNotRegistered($live, $migrationsDir);
 
         if ($unregistered !== []) {
             return [Finding::warn(
                 $check,
-                "{$this->serviceProviderClass()} names no publish registration for: ".implode(', ', $unregistered).
-                ' — a stub under no tag is never published (each stub is named in ->hasMigrations([...]) or in '.
-                'a publishes() registration of its own).',
+                $live === null
+                    ? "{$this->serviceProviderClass()} never writes the name of: ".implode(', ', $unregistered).
+                        ' (a missing-literal check of its source outside comments: the provider is not booted '.
+                        'here, so whether a registration runs is not seen) — a stub under no tag is never published.'
+                    : "{$this->serviceProviderClass()} registers no publish path for: ".implode(', ', $unregistered).
+                        ' (read from the booted provider\'s publish registrations) — a stub under no tag is never '.
+                        'published.',
             )];
         }
 
@@ -131,35 +145,85 @@ final class StubMigrationsAudit implements DoctorAudit
     }
 
     /**
-     * Each `.php.stub` under $migrationsDir (and one folder down) whose name, relative to it and
-     * without the extension, the provider's source never writes as a quoted string. Mechanical, like
-     * the rest: it reads text, so a name built at runtime would read as unregistered.
+     * The real paths the booted provider registered for publishing, under any tag, or null when that
+     * can't be read here: the provider isn't loaded in this app, or the app isn't in the console,
+     * where package-tools and this package register no publishes.
+     *
+     * @return list<string>|null
+     */
+    private function registeredSources(): ?array
+    {
+        if (! function_exists('app') || ! app()->runningInConsole() || ! app()->providerIsLoaded($this->serviceProviderClass())) {
+            return null;
+        }
+
+        return array_values(array_filter(array_map(
+            'realpath',
+            array_keys(ServiceProvider::pathsToPublish($this->serviceProviderClass())),
+        )));
+    }
+
+    /**
+     * Each stub whose real path is not among $sources.
+     *
+     * @param  list<string>  $sources
+     * @return list<string>
+     */
+    private function stubsNotRegistered(array $sources, string $migrationsDir): array
+    {
+        $stubs = $this->stubs($migrationsDir);
+
+        return array_keys(array_filter(
+            $stubs,
+            fn (string $path): bool => ! in_array(realpath($path), $sources, true),
+        ));
+    }
+
+    /**
+     * Each stub whose name the provider's source, comments stripped, never writes as a quoted string.
+     * Mechanical: a name built at runtime would read as missing, and a name in an unused list as present.
      *
      * @return list<string>
      */
-    private function unregisteredStubs(string $source, string $migrationsDir): array
+    private function stubsNamedNowhere(string $source, string $migrationsDir): array
+    {
+        $code = '';
+
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token) && in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)) {
+                continue;
+            }
+
+            $code .= is_array($token) ? $token[1] : $token;
+        }
+
+        return array_values(array_filter(
+            array_keys($this->stubs($migrationsDir)),
+            fn (string $name): bool => ! str_contains($code, "'{$name}'") && ! str_contains($code, "\"{$name}\""),
+        ));
+    }
+
+    /**
+     * Each `.php.stub` under $migrationsDir and one folder down, by its name relative to it without
+     * the extension (`shared/create_x_table`, as a registration writes it), sorted.
+     *
+     * @return array<string, string> name => path
+     */
+    private function stubs(string $migrationsDir): array
     {
         if (! is_dir($migrationsDir)) {
             return [];
         }
 
-        $stubs = array_merge(
-            glob($migrationsDir.'/*.php.stub') ?: [],
-            glob($migrationsDir.'/*/*.php.stub') ?: [],
-        );
-        $missing = [];
+        $stubs = [];
 
-        foreach ($stubs as $stub) {
-            $name = substr($stub, strlen($migrationsDir) + 1, -strlen('.php.stub'));
-
-            if (! str_contains($source, "'{$name}'") && ! str_contains($source, "\"{$name}\"")) {
-                $missing[] = $name;
-            }
+        foreach ([...(glob($migrationsDir.'/*.php.stub') ?: []), ...(glob($migrationsDir.'/*/*.php.stub') ?: [])] as $path) {
+            $stubs[substr($path, strlen($migrationsDir) + 1, -strlen('.php.stub'))] = $path;
         }
 
-        sort($missing);
+        ksort($stubs);
 
-        return $missing;
+        return $stubs;
     }
 
     /**

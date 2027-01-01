@@ -69,5 +69,7 @@ would not reach it: an already-published stub keeps its filename on a republish 
 
 *Superseded in part by sourcing 13:* this paragraph named `--tag=commerce-migrations` when it was
 written. The sourcing stubs, the add stub among them, moved to `commerce-sourcing-migrations`, and the
-core tag no longer brings the add stub. A pre-12 host's republish of that tag, plain or `--force`, gets
-one new file, the add stub, run once with every row kept (tests/SourcingMigrationsTagTest.php, host (c)).
+core tag no longer brings the add stub. A republish of the new tag, plain or `--force`, adds and runs
+only the files a host lacks, with every row kept (tests/SourcingMigrationsTagTest.php): a host that had
+all ten sourcing creates gets one file, the add stub (host (c)); one that published only sourcing 02's
+two catalog creates gets nine, the eight other creates and then the add stub (host (d)).

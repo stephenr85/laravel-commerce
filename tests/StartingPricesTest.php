@@ -346,8 +346,9 @@ describe('the Data classes', function () {
 });
 
 /**
- * The migration path. A host that published and ran 02's catalog stubs gets the columns from the
- * add stub on its next `vendor:publish --tag=commerce-sourcing-migrations` and `migrate`: package-tools'
+ * The migration path. A host that published and ran every sourcing create before sourcing 12 (host (c)
+ * in tests/SourcingMigrationsTagTest.php; one with only 02's two catalog creates is its host (d)) gets
+ * the columns from the add stub on its next `vendor:publish --tag=commerce-sourcing-migrations` and `migrate`: package-tools'
  * generateMigrationName reuses an already-published copy's filename, so 02's copies are skipped (or
  * overwritten in place with --force) and never run again. Since sourcing 13 the sourcing stubs have that
  * tag of their own; before it they came with `commerce-migrations` (tests/SourcingMigrationsTagTest.php

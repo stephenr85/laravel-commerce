@@ -1,0 +1,5 @@
+<?php
+
+// A fixture stub: the audit reads its name, never its body.
+
+return null;

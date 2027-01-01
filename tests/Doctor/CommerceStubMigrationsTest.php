@@ -1,11 +1,14 @@
 <?php
 
+use Illuminate\Support\ServiceProvider;
 use Rushing\Commerce\CommerceServiceProvider;
 use Rushing\Commerce\Doctor\Support\StubMigrationsAudit;
+use Rushing\Commerce\Tests\Doctor\Fixtures\Commented\Src\CommentedProvider;
 use Rushing\Commerce\Tests\Doctor\Fixtures\LoadMigrationsProvider;
 use Rushing\Commerce\Tests\Doctor\Fixtures\NoMigrationsProvider;
 use Rushing\Commerce\Tests\Doctor\Fixtures\RealPhp\Src\RealPhpProvider;
 use Rushing\Commerce\Tests\Doctor\Fixtures\Unregistered\Src\UnregisteredProvider;
+use Rushing\Commerce\Tests\Doctor\Fixtures\UnusedList\Src\UnusedListProvider;
 use Rushing\Doctor\DoctorStatus;
 use Rushing\Doctor\Finding;
 
@@ -88,32 +91,56 @@ it('fails a real (non-.stub) .php migration beside the registration', function (
 
 /**
  * Sourcing 13: the sourcing and quoting stubs are registered apart from ->hasMigrations([...]), so that
- * call being present no longer shows every stub is registered. The audit looks for each stub's name.
+ * call being present no longer shows every stub is registered. A booted provider is read by what it
+ * really registered; one not booted here by a missing-literal check of its source outside comments.
  */
-it('warns on a stub the provider registers under no tag', function () {
+it('warns, by a missing-literal check, on a stub an unbooted provider never names', function () {
     $findings = (new StubMigrationsAudit('fixture/unregistered', UnregisteredProvider::class))->run();
 
     expect(array_map(stubMigrationsFindingFields(...), $findings))->toBe([[
         DoctorStatus::Warn,
         'migrations are publish-only stubs (fixture/unregistered)',
-        UnregisteredProvider::class.' names no publish registration for: shared/create_baz_table — a stub under no '.
-        'tag is never published (each stub is named in ->hasMigrations([...]) or in a publishes() registration of '.
-        'its own).',
+        UnregisteredProvider::class.' never writes the name of: shared/create_baz_table (a missing-literal check of '.
+        'its source outside comments: the provider is not booted here, so whether a registration runs is not seen) '.
+        '— a stub under no tag is never published.',
         true,
     ]]);
 });
 
-it('sees every commerce stub in one of the two registrations', function () {
-    $stubs = array_map(
-        fn (string $path): string => 'shared/'.basename($path, '.php.stub'),
-        glob(dirname(__DIR__, 2).'/database/migrations/shared/*.php.stub'),
-    );
-    $core = (fn () => $this->package->migrationFileNames)->call(app()->getProvider(CommerceServiceProvider::class));
-    $registered = [...$core, ...CommerceServiceProvider::SOURCING_MIGRATIONS];
+it('counts no name that appears only in a comment', function () {
+    $findings = (new StubMigrationsAudit('fixture/commented', CommentedProvider::class))->run();
+
+    expect($findings)->toHaveCount(1)
+        ->and($findings[0]->status)->toBe(DoctorStatus::Warn)
+        ->and($findings[0]->detail)->toStartWith(CommentedProvider::class.' never writes the name of: shared/create_baz_table (');
+});
+
+it('warns on a booted provider whose list names a stub it never registers', function () {
+    app()->register(UnusedListProvider::class);
+
+    $findings = (new StubMigrationsAudit('fixture/unused-list', UnusedListProvider::class))->run();
+
+    expect(array_map(stubMigrationsFindingFields(...), $findings))->toBe([[
+        DoctorStatus::Warn,
+        'migrations are publish-only stubs (fixture/unused-list)',
+        UnusedListProvider::class.' registers no publish path for: shared/create_baz_table (read from the booted '.
+        "provider's publish registrations) — a stub under no tag is never published.",
+        true,
+    ]]);
+});
+
+it('reads the commerce provider by its real registrations, which publish every stub exactly once', function () {
+    expect(app()->runningInConsole())->toBeTrue()
+        ->and(app()->providerIsLoaded(CommerceServiceProvider::class))->toBeTrue();
+
+    $stubs = array_map('realpath', glob(dirname(__DIR__, 2).'/database/migrations/shared/*.php.stub'));
+    $core = array_map('realpath', array_keys(ServiceProvider::pathsToPublish(CommerceServiceProvider::class, 'commerce-migrations')));
+    $sourcing = array_map('realpath', array_keys(ServiceProvider::pathsToPublish(CommerceServiceProvider::class, CommerceServiceProvider::SOURCING_MIGRATIONS_TAG)));
+    $registered = [...$core, ...$sourcing];
 
     sort($stubs);
     sort($registered);
 
     expect($registered)->toBe($stubs)
-        ->and(array_intersect($core, CommerceServiceProvider::SOURCING_MIGRATIONS))->toBe([]);
+        ->and(array_intersect($core, $sourcing))->toBe([]);
 });
