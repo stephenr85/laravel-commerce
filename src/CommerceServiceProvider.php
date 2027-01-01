@@ -18,8 +18,10 @@ use Rushing\Commerce\Billing\BillComposer;
 use Rushing\Commerce\Billing\ComponentRegistry;
 use Rushing\Commerce\Billing\Pricing\PricingStrategyRegistry;
 use Rushing\Commerce\Budget\BudgetGate;
+use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Contracts\MerchantResolver;
 use Rushing\Commerce\Contracts\PaymentMethodResolver;
+use Rushing\Commerce\Exchange\ExchangeRatesManager;
 use Rushing\Commerce\Stripe\ConfigMerchantResolver;
 use Rushing\Commerce\Stripe\ConfigStripeClients;
 use Rushing\Commerce\Stripe\StripeClientFactory;
@@ -77,6 +79,7 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_acp_tables',
                 'shared/create_commerce_catalog_items_table',
                 'shared/create_commerce_catalog_item_variants_table',
+                'shared/create_commerce_exchange_rates_table',
             ]);
     }
 
@@ -91,6 +94,11 @@ class CommerceServiceProvider extends PackageServiceProvider
         $this->app->singleton(AutoReload::class);
         $this->app->singleton(Settlements::class);
         $this->app->singleton(BudgetGate::class);
+
+        // Sourcing's exchange-rate seam (ADR-0005): the manager reads `commerce.exchange.driver`. bindIf, so a
+        // host that binds its own ExchangeRateSource first keeps it.
+        $this->app->singleton(ExchangeRatesManager::class);
+        $this->app->bindIf(ExchangeRateSource::class, fn ($app) => $app->make(ExchangeRatesManager::class));
 
         $this->app->singleton(PricingStrategyRegistry::class);
         $this->app->singleton(ComponentRegistry::class);

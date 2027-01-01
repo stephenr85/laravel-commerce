@@ -91,6 +91,23 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Exchange rates
+    |--------------------------------------------------------------------------
+    |
+    | Where a currency conversion reads its rates (ADR-0005). `fixed` reads the
+    | rates written below, as decimal strings: ['EUR' => ['USD' => '1.0832']].
+    | `table` reads the exchange_rates table (publish its migration), filled by
+    | ExchangeRateRecorder from any feed. A host may bind its own
+    | ExchangeRateSource instead.
+    |
+    */
+    'exchange' => [
+        'driver' => env('COMMERCE_EXCHANGE_DRIVER', 'fixed'),
+        'fixed' => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Table names
     |--------------------------------------------------------------------------
     |
@@ -105,6 +122,7 @@ return [
         'auto_reload_attempts' => 'commerce_auto_reload_attempts',
         'acp_checkout_sessions' => 'commerce_acp_checkout_sessions',
         'acp_orders' => 'commerce_acp_orders',
+        'exchange_rates' => 'commerce_exchange_rates',
         'catalog_items' => 'commerce_catalog_items',
         'catalog_item_variants' => 'commerce_catalog_item_variants',
     ],

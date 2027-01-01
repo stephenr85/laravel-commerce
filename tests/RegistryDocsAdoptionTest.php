@@ -11,6 +11,6 @@ it('documents every declared registry root with its facts in step', function () 
     $report = RegistryDocsCheck::forPackage(dirname(__DIR__))->run();
 
     expect($report->failures())->toBe([], $report->summary())
-        ->and($report->coverage)->toHaveCount(4)
-        ->and($report->factsChecked)->toBe(4);
+        ->and($report->coverage)->toHaveCount(5)
+        ->and($report->factsChecked)->toBe(5);
 });

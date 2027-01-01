@@ -130,6 +130,18 @@ abstract class TestCase extends Orchestra
             $table->timestamps();
         });
 
+        Schema::create('commerce_exchange_rates', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->char('base', 3);
+            $table->char('quote', 3);
+            $table->decimal('rate', 24, 12);
+            $table->timestamp('as_of');
+            $table->string('source');
+            $table->timestamps();
+
+            $table->unique(['base', 'quote', 'as_of', 'source']);
+        });
+
         Schema::create('commerce_catalog_items', function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->string('merchant_id')->index();

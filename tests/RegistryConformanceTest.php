@@ -7,6 +7,7 @@ use Rushing\Commerce\Billing\ComponentRegistry;
 use Rushing\Commerce\Billing\Pricing\LinearStrategy;
 use Rushing\Commerce\Billing\Pricing\PricingStrategyRegistry;
 use Rushing\Commerce\Drivers\FakeDriver;
+use Rushing\Commerce\Exchange\ExchangeRatesManager;
 use Rushing\Commerce\MoneyInManager;
 use Rushing\Commerce\Tests\Fixtures\OfferFeedFixture;
 use Rushing\Commerce\Tests\Support\FlatFeeComponent;
@@ -29,18 +30,20 @@ it('shares one RegistryIndex across the container', function () {
     expect(app(RegistryIndex::class))->toBe(app(RegistryIndex::class));
 });
 
-it('conforms to the kernel contract and describes all four roots', function () {
+it('conforms to the kernel contract and describes all five roots', function () {
     expect(app(MoneyInManager::class))->toBeInstanceOf(Registry::class)
         ->and(app(ComponentRegistry::class))->toBeInstanceOf(Registry::class)
         ->and(app(PricingStrategyRegistry::class))->toBeInstanceOf(Registry::class)
-        ->and(app(AcpFeedRegistry::class))->toBeInstanceOf(Registry::class);
+        ->and(app(AcpFeedRegistry::class))->toBeInstanceOf(Registry::class)
+        ->and(app(ExchangeRatesManager::class))->toBeInstanceOf(Registry::class);
 
     $keys = array_map(strval(...), app(RegistryIndex::class)->keys());
 
     expect($keys)->toContain('commerce.money-in.drivers')
         ->and($keys)->toContain('commerce.billing.components')
         ->and($keys)->toContain('commerce.billing.pricing-strategies')
-        ->and($keys)->toContain('commerce.acp.feeds');
+        ->and($keys)->toContain('commerce.acp.feeds')
+        ->and($keys)->toContain('commerce.exchange.drivers');
 });
 
 /*
@@ -152,7 +155,7 @@ it('refuses two projectors whose subjects share a basename', function () {
 });
 
 /*
- * The index learns these four roots from their `#[IsRegistry]` declarations and resolves each one lazily
+ * The index learns these five roots from their `#[IsRegistry]` declarations and resolves each one lazily
  * through the container, so routing a root answers with the very singleton the package binds. Nothing in
  * this provider's boot has to describe them.
  */
@@ -162,5 +165,6 @@ it('routes each declared root to the container singleton without a hand-written 
     expect($index->routeTo('commerce.money-in.drivers'))->toBe(app(MoneyInManager::class))
         ->and($index->routeTo('commerce.billing.components'))->toBe(app(ComponentRegistry::class))
         ->and($index->routeTo('commerce.billing.pricing-strategies'))->toBe(app(PricingStrategyRegistry::class))
-        ->and($index->routeTo('commerce.acp.feeds'))->toBe(app(AcpFeedRegistry::class));
+        ->and($index->routeTo('commerce.acp.feeds'))->toBe(app(AcpFeedRegistry::class))
+        ->and($index->routeTo('commerce.exchange.drivers'))->toBe(app(ExchangeRatesManager::class));
 });

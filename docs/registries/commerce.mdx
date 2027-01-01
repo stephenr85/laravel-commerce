@@ -2,12 +2,12 @@
 title: The commerce registries
 segment: commerce
 nav_order: 60
-excerpt: The four extension points of the money-in engine, and which one you reach for.
+excerpt: The five extension points of the money-in engine, and which one you reach for.
 ---
 
 # The commerce registries
 
-[`rushing/laravel-commerce`](https://github.com/stephenr85/laravel-commerce) declares four registries
+[`rushing/laravel-commerce`](https://github.com/stephenr85/laravel-commerce) declares five registries
 under `commerce.`. Each is a place where your application, or a package layered on top, plugs its own
 vocabulary into an engine that ships deliberately neutral: the engine knows how to take a payment,
 compose a bill and publish a product feed, but not what your rails, your priced components or your
@@ -26,6 +26,8 @@ Which one you reach for:
 - **Publish your catalog as an Agentic Commerce Protocol product feed**:
   [`commerce.acp.feeds`](commerce.acp.feeds). Ships empty; you register one projector per catalog
   Data class.
+- **Read exchange rates from your own feed**: [`commerce.exchange.drivers`](commerce.exchange.drivers).
+  `fixed` and `table` ship registered.
 
 ## How they fit together
 
@@ -33,12 +35,13 @@ The two billing registries work as a pair. `BillComposer` walks a Plan's compone
 each component from `commerce.billing.components` and asks it for a line item. A component that
 charges for metered usage looks up its pricing rule in `commerce.billing.pricing-strategies` by the
 name in its config. The finished bill is then collected through whichever driver
-`commerce.money-in.drivers` resolves. The ACP feed registry stands apart: it is the discovery half
+`commerce.money-in.drivers` resolves. The exchange-rate registry serves sourcing: a currency conversion reads its
+rates there. The ACP feed registry stands apart: it is the discovery half
 of agentic checkout, read when the feed is served, not when money moves.
 
 ## What a duplicate means here
 
-All four share one [**duplicate-key policy**](/beam/docs/foundations/registries#key-policies),
+All five share one [**duplicate-key policy**](/beam/docs/foundations/registries#key-policies),
 **supersede**: registering a taken key replaces the entry. That is how you override what ships, for
 example by registering your own `stripe` driver or your own `linear` strategy. The one sharp edge is
 the ACP feed registry: it keys each projector by its subject class's short name, and two subjects

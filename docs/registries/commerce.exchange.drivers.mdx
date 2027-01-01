@@ -1,0 +1,88 @@
+---
+title: Exchange-rate drivers
+segment: commerce.exchange.drivers
+nav_order: 60
+excerpt: Where a currency conversion reads its rates (fixed, table), as the factories that build them.
+---
+
+# Exchange-rate drivers
+
+`commerce.exchange.drivers` holds the **sources of exchange rates** the sourcing subsystem converts
+over (ADR-0005). Each entry is a closure that builds an `ExchangeRateSource`, the one-method contract
+`rate(string $from, string $to, ?CarbonImmutable $at = null): ?ExchangeRate`. `CurrencyConverter`
+asks it for a rate; the driver is the only part of a conversion that knows where rates come from.
+
+{/* registry-facts:start — generated from the #[IsRegistry] declaration; regenerate it, do not edit between these markers. */}
+
+- **Root:** `commerce.exchange.drivers`
+- **Entries:** `Closure`
+- **Duplicate keys:** Supersede — a later registration under a taken key replaces the earlier entry, in its place
+- **Population:** Optional — an empty registry is normal
+- **Order:** `60` (display order, ascending)
+- **Declared by:** `Rushing\Commerce\Exchange\ExchangeRatesManager`
+
+{/* registry-facts:end */}
+
+<RegistryRegistrants root="commerce.exchange.drivers" />
+
+## What ships
+
+Two drivers are registered when `ExchangeRatesManager` is constructed:
+
+- **`fixed`** reads rates written in config, `commerce.exchange.fixed`, as decimal strings:
+  `['EUR' => ['USD' => '1.0832']]`. Each is as of now, from the source `config`. A float is refused.
+- **`table`** reads the `exchange_rates` table (publish its migration first). It answers with the
+  latest row for the pair whose `as_of` is at or before the time asked, and never a later one.
+  `ExchangeRateRecorder::record()` writes rows, so a host fills the table from any feed; recording
+  the same pair, time and source again replaces the rate.
+
+## Selecting a driver
+
+`config('commerce.exchange.driver')` (`COMMERCE_EXCHANGE_DRIVER`, default `fixed`) **selects** among
+the registered drivers; it never registers one. `ExchangeRateSource` is bound to the manager with
+`bindIf`, so a host that binds its own source first keeps it, and the manager is skipped.
+
+## What every driver must do
+
+The package's conformance tests (`tests/ExchangeRatesTest.php`, "every exchange-rate driver") hold
+each driver to the same contract:
+
+- A known pair comes back with the pair as asked, in upper case, a **decimal-string** rate, the time
+  it is as of, and a non-empty source.
+- An unknown pair comes back **null**. A driver does not invert a pair on its own: the converter
+  tries the inverse pair itself, and throws `ExchangeRateUnavailable`, naming both currencies, when
+  neither direction has a rate.
+
+## Adding a driver
+
+`ExchangeRatesManager` is a Laravel `Manager`, so `extend()` works and is recorded in the registry:
+
+```php
+use Rushing\Commerce\Exchange\ExchangeRatesManager;
+
+public function boot(): void
+{
+    $this->app->make(ExchangeRatesManager::class)
+        ->extend('feed', fn () => $this->app->make(MyRateFeed::class));
+}
+```
+
+An entry must be a closure, and its key is one segment. Listing the keys never builds a driver.
+
+## Duplicates
+
+The [**duplicate-key policy**](/beam/docs/foundations/registries#key-policies) is
+**supersede**. Registering `table` again replaces the shipped driver.
+
+## Related registries
+
+- [The commerce registries](commerce): how they fit together.
+
+## Going deeper
+
+The source is
+[`ExchangeRatesManager`](https://github.com/stephenr85/laravel-commerce/blob/main/src/Exchange/ExchangeRatesManager.php);
+the contract is
+[`ExchangeRateSource`](https://github.com/stephenr85/laravel-commerce/blob/main/src/Contracts/ExchangeRateSource.php);
+the conversion is
+[`CurrencyConverter`](https://github.com/stephenr85/laravel-commerce/blob/main/src/Exchange/CurrencyConverter.php).
