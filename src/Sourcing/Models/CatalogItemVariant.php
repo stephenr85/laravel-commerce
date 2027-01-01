@@ -40,11 +40,21 @@ class CatalogItemVariant extends Model
     /**
      * The variant's own Starting price, else its item's, or null when neither has one. The fallback
      * is the whole price: never the variant's amount with the item's currency. A fresh Money on
-     * every call.
+     * every call. The item is the one `catalog_item_id` names now: an item loaded before the variant
+     * was moved to another is dropped and read again, never shown beside the new id.
      */
     public function startingPrice(): ?Money
     {
-        return $this->ownStartingPrice() ?? $this->item?->startingPrice();
+        return $this->ownStartingPrice() ?? $this->currentItem()?->startingPrice();
+    }
+
+    private function currentItem(): ?CatalogItem
+    {
+        if ($this->relationLoaded('item') && $this->getRelation('item')?->getKey() !== $this->catalog_item_id) {
+            $this->unsetRelation('item');
+        }
+
+        return $this->item;
     }
 
     /** @return BelongsTo<CatalogItem, $this> */

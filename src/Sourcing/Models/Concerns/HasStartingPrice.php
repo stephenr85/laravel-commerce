@@ -11,21 +11,17 @@ use Rushing\Commerce\Exceptions\InvalidStartingPrice;
  * `starting_price_currency`, an indicative "from" figure that is never settled and never sold at.
  * It is not an Offer (ADR-0005).
  *
- * Every save checks the pair however it was written (mass assignment, the columns one by one, or
- * setStartingPrice()): both or neither, the amount whole non-negative minor units, the currency three
- * letters, stored upper-case. When either column changes, both are written, so two writers cannot
- * leave one's amount beside the other's currency. A query-builder `update()` skips model events and
- * is not checked; a row read back with one column and not the other has no starting price.
+ * Every model write checks the pair however it was written (mass assignment, the columns one by one,
+ * or setStartingPrice()) and whether or not events fire (saveQuietly() and updateQuietly() too): both
+ * or neither, the amount whole non-negative minor units, the currency three letters, stored
+ * upper-case. The check sits where Eloquent builds the row it writes (getAttributesForInsert and
+ * getDirtyForUpdate), after every model event. When either column changes, both are written, so two
+ * writers cannot leave one's amount beside the other's currency. A query-builder `update()` is not a
+ * model write and is not checked; a row read back with one column and not the other has no starting
+ * price.
  */
 trait HasStartingPrice
 {
-    protected static function bootHasStartingPrice(): void
-    {
-        static::saving(function (self $model): void {
-            $model->assertStartingPrice();
-        });
-    }
-
     /**
      * This model's own Starting price, a fresh Money on every call: changing the one returned
      * changes nothing stored.
@@ -52,13 +48,28 @@ trait HasStartingPrice
     }
 
     /**
-     * When either starting-price column changed, write both: the amount and its currency are one
-     * Money, so an update never sends one without the other.
+     * The row an insert writes, checked and normalised first, quiet or not.
+     *
+     * @return array<string, mixed>
+     */
+    protected function getAttributesForInsert()
+    {
+        $this->assertStartingPrice();
+
+        return parent::getAttributesForInsert();
+    }
+
+    /**
+     * The columns an update writes, checked and normalised first, quiet or not. When either
+     * starting-price column changed, write both: the amount and its currency are one Money, so an
+     * update never sends one without the other.
      *
      * @return array<string, mixed>
      */
     protected function getDirtyForUpdate()
     {
+        $this->assertStartingPrice();
+
         $dirty = parent::getDirtyForUpdate();
 
         if (array_key_exists('starting_price_minor_units', $dirty) || array_key_exists('starting_price_currency', $dirty)) {
@@ -87,7 +98,7 @@ trait HasStartingPrice
             throw InvalidStartingPrice::half($subject, 'the currency', 'an amount');
         }
 
-        if (is_string($minor) && preg_match('/^[0-9]+$/', $minor) === 1 && (string) (int) $minor === $minor) {
+        if (is_string($minor) && preg_match('/^[0-9]+\z/', $minor) === 1 && (string) (int) $minor === $minor) {
             $minor = (int) $minor;
         }
 
@@ -95,7 +106,7 @@ trait HasStartingPrice
             throw InvalidStartingPrice::amount($subject, $minor);
         }
 
-        if (! is_string($currency) || preg_match('/^[A-Za-z]{3}$/', $currency) !== 1) {
+        if (! is_string($currency) || preg_match('/^[A-Za-z]{3}\z/', $currency) !== 1) {
             throw InvalidStartingPrice::currency($subject, $currency);
         }
 

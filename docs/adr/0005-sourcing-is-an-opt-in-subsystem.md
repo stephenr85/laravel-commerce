@@ -54,10 +54,12 @@ normalised when read can never go stale against a rate that moved; a stored one 
 A CatalogItem or CatalogItemVariant may carry a Starting price (CONTEXT.md): an indicative "from"
 figure, as Money, in two nullable columns. It is not an Offer and does not make one. `Offer`,
 `Price` and `OfferResolver` do not change. A host's `OfferResolver::resolve()` returns null for an
-item that has only a Starting price: nothing checkout settles is ever figured from it, and a quote or
-a cart that uses it is the host's choice, made knowingly.
+item that has only a Starting price. The figure is shown as "from" and leads to a quote request; it
+never determines a checkout amount. Something sold at a fixed price without a quote is an Offer,
+resolved by the host.
 
 A host that published the catalog tables before the columns existed gets them from a stub of their
 own, `add_commerce_catalog_starting_price_columns`, on its next `vendor:publish
---tag=commerce-migrations` and `migrate`. Editing the create stubs alone would not reach it: an
-already-published stub keeps its filename on a republish and is never run again.
+--tag=commerce-migrations` and a `migrate` that covers `database/migrations/shared` (registered with the
+migrator, or named by `--path`, as for every commerce stub). Editing the create stubs alone would not
+reach it: an already-published stub keeps its filename on a republish and is never run again.

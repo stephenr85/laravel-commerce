@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -148,6 +149,8 @@ describe('saving a starting price', function () {
         'decimal string' => [['starting_price_minor_units' => '12.50', 'starting_price_currency' => 'USD']],
         'two letters' => [['starting_price_minor_units' => 100, 'starting_price_currency' => 'US']],
         'digits' => [['starting_price_minor_units' => 100, 'starting_price_currency' => '840']],
+        'trailing newline' => [['starting_price_minor_units' => 100, 'starting_price_currency' => "usd\n"]],
+        'amount with a trailing newline' => [['starting_price_minor_units' => "100\n", 'starting_price_currency' => 'USD']],
     ]);
 
     it('takes a whole-number string as its integer, and zero', function () {
@@ -205,6 +208,102 @@ describe('saving a starting price', function () {
 
         expect(spStored('commerce_catalog_items', $item->id))->toBe([5, 'EUR'])
             ->and(CatalogItem::findOrFail($item->id)->name)->toBe('Cold air intake, long');
+    });
+});
+
+describe('quiet writes (codex, amend)', function () {
+    /** A model of the kind asked, unsaved or saved, for the quiet paths. */
+    function spQuietModel(string $model, bool $saved, array $columns = []): CatalogItem|CatalogItemVariant
+    {
+        $sku = 'AP-INT-'.bin2hex(random_bytes(4));
+        $item = $model === 'variant' ? spItem(['sku' => $sku]) : null;
+        $attributes = $model === 'item'
+            ? ['merchant_id' => 'merchant-a', 'sku' => $sku, 'name' => 'Throttle body']
+            : ['catalog_item_id' => $item->id, 'sku' => $sku.'-RED', 'options' => ['finish' => 'red']];
+        $class = $model === 'item' ? CatalogItem::class : CatalogItemVariant::class;
+
+        if (! $saved) {
+            return new $class(array_merge($attributes, $columns));
+        }
+
+        return $class::create(array_merge($attributes, $columns));
+    }
+
+    it('refuses a half pair or a negative amount on a quiet insert and a quiet update', function (string $model, string $path, array $columns) {
+        if ($path === 'insert') {
+            $write = fn () => spQuietModel($model, false, $columns)->saveQuietly();
+            expect($write)->toThrow(InvalidStartingPrice::class);
+
+            return;
+        }
+
+        $saved = spQuietModel($model, true);
+        $table = $saved->getTable();
+
+        expect(fn () => $saved->updateQuietly($columns))->toThrow(InvalidStartingPrice::class)
+            ->and(spStored($table, $saved->id))->toBe([null, null]);
+    })->with(['item', 'variant'])->with(['insert', 'update'])->with([
+        'amount only' => [['starting_price_minor_units' => 100]],
+        'currency only' => [['starting_price_currency' => 'USD']],
+        'negative' => [['starting_price_minor_units' => -1, 'starting_price_currency' => 'USD']],
+    ]);
+
+    it('stores a lower-case currency upper-case on a quiet insert and a quiet update', function (string $model) {
+        $inserted = spQuietModel($model, false, ['starting_price_minor_units' => 100, 'starting_price_currency' => 'usd']);
+        $inserted->saveQuietly();
+
+        $updated = spQuietModel($model, true);
+        $updated->updateQuietly(['starting_price_minor_units' => 200, 'starting_price_currency' => 'eur']);
+
+        expect(spStored($inserted->getTable(), $inserted->id))->toBe([100, 'USD'])
+            ->and(spStored($updated->getTable(), $updated->id))->toBe([200, 'EUR']);
+    })->with(['item', 'variant']);
+
+    it('refuses clearing one column of a stored pair quietly, and writes both columns quietly', function (string $model) {
+        $saved = spQuietModel($model, true, ['starting_price_minor_units' => 10000, 'starting_price_currency' => 'USD']);
+        $table = $saved->getTable();
+        $stale = $saved::findOrFail($saved->id);
+
+        expect(fn () => $saved::findOrFail($saved->id)->updateQuietly(['starting_price_currency' => null]))
+            ->toThrow(InvalidStartingPrice::class);
+
+        $saved::findOrFail($saved->id)->updateQuietly(['starting_price_currency' => 'EUR']);
+        $stale->updateQuietly(['starting_price_minor_units' => 30000]);
+
+        expect(spStored($table, $saved->id))->toBe([30000, 'USD']);
+    })->with(['item', 'variant']);
+});
+
+describe('a variant moved to another item (codex, amend)', function () {
+    it('shows the new item\'s price, not a loaded old one, and its Data pairs the new id with it', function (bool $save) {
+        $a = spItem(['starting_price_minor_units' => 10000, 'starting_price_currency' => 'USD']);
+        $b = spItem(['sku' => 'AP-INT-0002', 'starting_price_minor_units' => 20000, 'starting_price_currency' => 'EUR']);
+        $variant = spVariant($a);
+
+        expect($variant->startingPrice())->toEqual(Money::of(10000, 'USD'))
+            ->and($variant->relationLoaded('item'))->toBeTrue();
+
+        $variant->catalog_item_id = $b->id;
+        if ($save) {
+            $variant->save();
+        }
+
+        $data = CatalogItemVariantData::fromModel($variant);
+
+        expect($variant->startingPrice())->toEqual(Money::of(20000, 'EUR'))
+            ->and($data->catalogItemId)->toBe($b->id)
+            ->and($data->startingPrice)->toEqual(Money::of(20000, 'EUR'));
+    })->with(['saved' => true, 'not yet saved' => false]);
+
+    it('shows no price after a move to an item without one', function () {
+        $a = spItem(['starting_price_minor_units' => 10000, 'starting_price_currency' => 'USD']);
+        $b = spItem(['sku' => 'AP-INT-0002']);
+        $variant = spVariant($a);
+        $variant->startingPrice();
+
+        $variant->update(['catalog_item_id' => $b->id]);
+
+        expect($variant->startingPrice())->toBeNull();
     });
 });
 
@@ -269,6 +368,22 @@ describe('a host that ran 02 before the columns existed', function () {
         $provider = new CommerceServiceProvider(app());
         $provider->register();
         (fn () => $this->bootPackageMigrations())->call($provider);
+    }
+
+    /**
+     * The migrations a run recorded as run, in order: the repository's rows added by $run.
+     *
+     * @return list<string>
+     */
+    function spRan(Closure $run, ?string $connection = null): array
+    {
+        $recorded = fn () => Schema::connection($connection)->hasTable('migrations')
+            ? DB::connection($connection)->table('migrations')->orderBy('id')->pluck('migration')->all()
+            : [];
+        $before = $recorded();
+        $run();
+
+        return array_values(array_diff($recorded(), $before));
     }
 
     /** @return array<string, string> published basename without its timestamp => full path */
@@ -358,10 +473,9 @@ describe('a host that ran 02 before the columns existed', function () {
         expect(array_keys(array_diff_key($after, $copies)))->toBe(['add_commerce_catalog_starting_price_columns.php'])
             ->and(array_map(fn ($path) => [basename($path), file_get_contents($path)], array_intersect_key($after, $copies)))->toBe($before);
 
-        Artisan::call('migrate', ['--path' => $this->host.'/migrations/shared', '--realpath' => true, '--force' => true]);
+        $ran = spRan(fn () => Artisan::call('migrate', ['--path' => $this->host.'/migrations/shared', '--realpath' => true, '--force' => true]));
 
-        expect(app('migration.repository')->getMigrationBatches())
-            ->toHaveKey(basename($after['add_commerce_catalog_starting_price_columns.php'], '.php'));
+        expect($ran)->toBe([basename($after['add_commerce_catalog_starting_price_columns.php'], '.php')]);
         spAssertColumnsArrivedRowsKept();
     });
 
@@ -376,33 +490,75 @@ describe('a host that ran 02 before the columns existed', function () {
         expect(array_map('basename', array_intersect_key($after, $copies)))->toBe(array_map('basename', $copies))
             ->and(file_get_contents($after['create_commerce_catalog_items_table.php']))->toContain('starting_price_minor_units');
 
-        // What a host that topped up only inside 02's stub would get: the rewritten copy is never run.
-        $ran = [];
-        DB::listen(function ($query) use (&$ran) {
-            $ran[] = $query->sql;
-        });
-        Artisan::call('migrate', ['--path' => $this->host.'/migrations/shared', '--realpath' => true, '--force' => true]);
+        // What a host that topped up only inside 02's stub would get: the rewritten copies are not run,
+        // by the migrations repository, whose record is what `migrate` skips by.
+        $ran = spRan(fn () => Artisan::call('migrate', ['--path' => $this->host.'/migrations/shared', '--realpath' => true, '--force' => true]));
 
-        expect(collect($ran)->filter(fn ($sql) => str_contains($sql, 'create table'))->all())->toBe([]);
+        expect($ran)->toBe([basename($after['add_commerce_catalog_starting_price_columns.php'], '.php')]);
         spAssertColumnsArrivedRowsKept();
     });
 
-    it('a fresh install gets the columns from the create, and the add stub then changes nothing', function () {
-        Schema::drop('commerce_catalog_items');
-        Schema::drop('commerce_catalog_item_variants');
+    it('a fresh install, published and migrated, gets the columns from both creates, and the add stub then changes nothing', function () {
+        config()->set('database.connections.fresh', ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']);
+        $fresh = Schema::connection('fresh');
 
-        foreach (['catalog_items', 'catalog_item_variants'] as $table) {
-            (include __DIR__."/../database/migrations/shared/create_commerce_{$table}_table.php.stub")->up();
+        spRegisterPublishes();
+        Artisan::call('vendor:publish', ['--tag' => 'commerce-migrations']);
+        $published = spPublished($this->host);
+        $add = $published['add_commerce_catalog_starting_price_columns.php'];
+
+        // The creates first, with the add stub held back, to read the shape they alone give.
+        (new Filesystem)->move($add, $this->host.'/held-back.php');
+        $migrate = fn () => Artisan::call('migrate', ['--database' => 'fresh', '--path' => $this->host.'/migrations/shared', '--realpath' => true, '--force' => true]);
+        $creates = spRan($migrate, 'fresh');
+
+        $tables = ['commerce_catalog_items', 'commerce_catalog_item_variants'];
+        $shape = [];
+        foreach ($tables as $table) {
+            expect($fresh->hasColumns($table, ['starting_price_minor_units', 'starting_price_currency']))->toBeTrue();
+            $shape[$table] = $fresh->getColumns($table);
         }
 
-        expect(Schema::hasColumns('commerce_catalog_items', ['starting_price_minor_units', 'starting_price_currency']))->toBeTrue();
-        $columns = Schema::getColumns('commerce_catalog_items');
+        (new Filesystem)->move($this->host.'/held-back.php', $add);
+        $then = spRan($migrate, 'fresh');
+
+        $expected = array_map(fn ($path) => basename($path, '.php'), array_diff_key($published, ['add_commerce_catalog_starting_price_columns.php' => true]));
+        sort($expected);
+
+        expect($creates)->toBe($expected)
+            ->and($then)->toBe([basename($add, '.php')]);
+
+        foreach ($tables as $table) {
+            expect($fresh->getColumns($table))->toBe($shape[$table]);
+        }
+    });
+
+    it('the add stub adds only the column a partly upgraded table lacks', function () {
+        Schema::table('commerce_catalog_items', fn (Blueprint $table) => $table->dropColumn('starting_price_currency'));
 
         (include __DIR__.'/../database/migrations/shared/add_commerce_catalog_starting_price_columns.php.stub')->up();
 
-        expect(Schema::getColumns('commerce_catalog_items'))->toBe($columns)
+        expect(Schema::hasColumns('commerce_catalog_items', ['starting_price_minor_units', 'starting_price_currency']))->toBeTrue()
             ->and(spItem(['starting_price_minor_units' => 100, 'starting_price_currency' => 'USD'])->startingPrice())
             ->toEqual(Money::of(100, 'USD'));
+    });
+
+    it('the add stub reaches the host\'s own table names', function () {
+        config()->set('commerce.table_names.catalog_items', 'shop_items');
+        config()->set('commerce.table_names.catalog_item_variants', 'shop_item_variants');
+        foreach (['shop_items', 'shop_item_variants'] as $table) {
+            Schema::create($table, function (Blueprint $blueprint): void {
+                $blueprint->uuid('id')->primary();
+                $blueprint->string('sku');
+            });
+        }
+        DB::table('shop_items')->insert(['id' => 'item-1', 'sku' => 'AP-INT-0001']);
+
+        (include __DIR__.'/../database/migrations/shared/add_commerce_catalog_starting_price_columns.php.stub')->up();
+
+        expect(Schema::hasColumns('shop_items', ['starting_price_minor_units', 'starting_price_currency']))->toBeTrue()
+            ->and(Schema::hasColumns('shop_item_variants', ['starting_price_minor_units', 'starting_price_currency']))->toBeTrue()
+            ->and(DB::table('shop_items')->pluck('sku')->all())->toBe(['AP-INT-0001']);
     });
 
     it('the add stub creates no table a host never published', function () {
