@@ -131,6 +131,7 @@ return [
         'quote_revisions' => 'commerce_quote_revisions',
         'catalog_items' => 'commerce_catalog_items',
         'catalog_item_variants' => 'commerce_catalog_item_variants',
+        'catalog_item_alternatives' => 'commerce_catalog_item_alternatives',
     ],
 
     /*

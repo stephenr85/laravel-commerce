@@ -169,6 +169,14 @@ abstract class TestCase extends Orchestra
             $table->unique(['catalog_item_id', 'sku']);
         });
 
+        Schema::create('commerce_catalog_item_alternatives', function (Blueprint $table): void {
+            $table->uuid('catalog_item_id');
+            $table->uuid('alternative_id')->index();
+            $table->timestamp('created_at')->nullable();
+
+            $table->primary(['catalog_item_id', 'alternative_id']);
+        });
+
         Schema::create('commerce_suppliers', function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->string('merchant_id')->index();

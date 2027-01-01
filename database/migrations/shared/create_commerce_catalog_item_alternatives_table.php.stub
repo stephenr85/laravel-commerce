@@ -1,0 +1,40 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Rushing\SchemaConvergence\ConvergentTable;
+
+/**
+ * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
+ * `vendor:publish --tag=commerce-migrations`). Sourcing (ADR-0005): two CatalogItems of one Merchant
+ * linked as alternatives. One row per pair, the lower id first, so the link has no direction.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // CONVERGENT guard (rushing/laravel-schema-convergence/docs/agents/convergent-migration-guards.convention.md):
+        // create when absent, top up when a copy already exists, throw when one exists with an
+        // incompatible column type.
+        ConvergentTable::named($this->table())
+            ->define(function (Blueprint $table): void {
+                $table->uuid('catalog_item_id');
+                $table->uuid('alternative_id')->index();
+                $table->timestamp('created_at')->nullable();
+
+                $table->primary(['catalog_item_id', 'alternative_id']);
+            })
+            ->assert();
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists($this->table());
+    }
+
+    private function table(): string
+    {
+        return config('commerce.table_names.catalog_item_alternatives', 'commerce_catalog_item_alternatives');
+    }
+};
