@@ -5,6 +5,7 @@ namespace Rushing\Commerce\Quoting\Data;
 use Rushing\Commerce\Data\InvoiceLine;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Exceptions\InvalidQuote;
+use Rushing\Commerce\Quoting\Enums\QuoteLineSourceKind;
 use Schemastud\DataSchemas\Contracts\SchemaIdentity;
 use Spatie\LaravelData\Data;
 
@@ -33,6 +34,22 @@ class QuoteLine extends Data implements SchemaIdentity
      */
     public ?string $rollsInto = null;
 
+    /**
+     * What figured the line, for the Merchant only (version 3): allowed only on a supplier-listing source, naming that
+     * listing. Never in the customer view ({@see Quote::customerLines()}). Defaulted and not readonly, as `rollsInto`.
+     */
+    public ?QuoteLineSnapshot $snapshot = null;
+
+    /** Whether the Customer sees the snapshot's supplier link (version 3). Nothing else of the snapshot ever reaches them. */
+    public bool $showSourceUrl = false;
+
+    /**
+     * Output only (version 3): the supplier link as the Customer sees it, set by {@see Quote::customerLines()} when
+     * `showSourceUrl` is true and the snapshot has a URL. A Quote clears it on every line it is given
+     * ({@see forShop()}), so a shop-side line never carries a link the flag did not allow.
+     */
+    public ?string $sourceUrl = null;
+
     public function __construct(
         public readonly string $key,
         public readonly string $description,
@@ -43,10 +60,27 @@ class QuoteLine extends Data implements SchemaIdentity
         public readonly QuoteLineSource $source = new QuoteLineSource,
         // See the property; an empty key is no key. The quote checks the target.
         ?string $rollsInto = null,
+        ?QuoteLineSnapshot $snapshot = null,
+        bool $showSourceUrl = false,
+        ?string $sourceUrl = null,
     ) {
         if (trim($key) === '') {
             throw InvalidQuote::blankKey();
         }
+
+        if ($snapshot !== null) {
+            if ($source->kind !== QuoteLineSourceKind::SupplierListing) {
+                throw InvalidQuote::snapshot($key, "its source is {$source->kind->value}");
+            }
+
+            if ($snapshot->listingId !== $source->id) {
+                throw InvalidQuote::snapshot($key, "it records listing {$snapshot->listingId} and the source names {$source->id}");
+            }
+        }
+
+        $this->snapshot = $snapshot?->copy();
+        $this->showSourceUrl = $showSourceUrl;
+        $this->sourceUrl = $sourceUrl === '' ? null : $sourceUrl;
 
         $this->rollsInto = $rollsInto === '' ? null : $rollsInto;
 
@@ -73,6 +107,8 @@ class QuoteLine extends Data implements SchemaIdentity
         ?string $taxCode = null,
         ?QuoteLineSource $source = null,
         ?string $rollsInto = null,
+        ?QuoteLineSnapshot $snapshot = null,
+        bool $showSourceUrl = false,
     ): self {
         return new self(
             key: $key,
@@ -83,6 +119,8 @@ class QuoteLine extends Data implements SchemaIdentity
             taxCode: $taxCode,
             source: $source ?? QuoteLineSource::none(),
             rollsInto: $rollsInto,
+            snapshot: $snapshot,
+            showSourceUrl: $showSourceUrl,
         );
     }
 
@@ -101,7 +139,19 @@ class QuoteLine extends Data implements SchemaIdentity
             taxCode: $this->taxCode,
             source: new QuoteLineSource($this->source->kind, $this->source->id),
             rollsInto: $this->rollsInto,
+            snapshot: $this->snapshot,
+            showSourceUrl: $this->showSourceUrl,
+            sourceUrl: $this->sourceUrl,
         );
+    }
+
+    /** This line rebuilt as {@see rebuilt()} does, with no `sourceUrl`: how a Quote takes a line, since that is output only. */
+    public function forShop(): self
+    {
+        $line = $this->rebuilt();
+        $line->sourceUrl = null;
+
+        return $line;
     }
 
     /**
@@ -125,11 +175,14 @@ class QuoteLine extends Data implements SchemaIdentity
     }
 
     /**
+     * Version 3 (sourcing 11): gained `snapshot`, `showSourceUrl` and `sourceUrl`, additive and defaulted, so the v2 -> v3
+     * step is the identity on a stored payload: a v2 line reads in with no snapshot and no link shown.
+     *
      * Version 2 (sourcing 10): gained `rollsInto`, additive, nullable and defaulted, so the v1 -> v2 step is the identity
      * on a stored payload: a v1 line reads in showing on its own. v1 stays frozen as written.
      */
     public static function schemaVersion(): int
     {
-        return 2;
+        return 3;
     }
 }

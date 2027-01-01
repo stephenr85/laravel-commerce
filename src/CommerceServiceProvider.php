@@ -86,6 +86,8 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_supplier_listings_table',
                 'shared/create_commerce_supplier_defaults_table',
                 'shared/create_commerce_fee_templates_table',
+                'shared/create_commerce_quotes_table',
+                'shared/create_commerce_quote_revisions_table',
             ]);
     }
 

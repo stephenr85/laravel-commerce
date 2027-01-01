@@ -332,14 +332,14 @@ describe('the roll-up rules', function () {
         $lineSchema = (new JsonSchemaGenerator)->generate(new ReflectionClass(QuoteLine::class));
         $quoteSchema = (new JsonSchemaGenerator)->generate(new ReflectionClass(Quote::class));
 
-        expect(QuoteLine::schemaVersion())->toBe(2)
-            ->and(Quote::schemaVersion())->toBe(2)
+        expect(QuoteLine::schemaVersion())->toBeGreaterThanOrEqual(2)
+            ->and(Quote::schemaVersion())->toBeGreaterThanOrEqual(2)
             ->and(QuoteLine::from($v1Line)->rollsInto)->toBeNull()
             ->and(Quote::from($v1Quote)->lines[0]->rollsInto)->toBeNull()
             ->and(Quote::from(json_encode($v1Quote))->customerLines()[0]->amount->minorUnits)->toBe(14250)
             ->and($lineSchema['properties'])->toHaveKey('rollsInto')
             ->and($lineSchema['required'])->not->toContain('rollsInto')
-            ->and($quoteSchema['properties']['lines']['items']['$ref'])->toEndWith('/commerce/quote-line/2');
+            ->and($quoteSchema['properties']['lines']['items']['$ref'])->toEndWith('/commerce/quote-line/'.QuoteLine::schemaVersion());
     });
 
     it('re-checks a rebuilt line whose Money was written to before the quote was built', function () {

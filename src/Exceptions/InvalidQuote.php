@@ -20,6 +20,11 @@ class InvalidQuote extends InvalidArgumentException
         return new self("Two lines of one quote have the key [{$key}]; a key is unique in its quote.");
     }
 
+    public static function snapshot(string $key, string $why): self
+    {
+        return new self("Quote line [{$key}] carries a snapshot, but {$why}; a snapshot records the supplier listing its source names.");
+    }
+
     public static function blankKey(): self
     {
         return new self('A quote line needs a key.');

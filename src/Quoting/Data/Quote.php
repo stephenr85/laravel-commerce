@@ -24,12 +24,18 @@ use Spatie\LaravelData\Data;
  * deep, and shares the line's currency and tax code, each with its own {@see \Rushing\Commerce\Exceptions\InvalidRollUp}.
  * The shop sees every line ({@see shopLines()}); the Customer sees {@see customerLines()}.
  *
- * Every line is rebuilt when the quote is built ({@see QuoteLine::rebuilt()}), so a line changed after it was made,
- * or its Money written to, is checked again; the properties are readonly, and {@see total()} and the customer view
- * hand out Money of their own.
+ * **This Quote's own array and JSON (`toArray()`, `toJson()`) are the shop's view**: every line with its source and its
+ * snapshot (supplier cost, rate, selection reason, `checkedAt`). Never hand them to a Customer. What a Customer may see
+ * is {@see customerLines()} (or {@see toInvoiceLines()}): no source, no snapshot, and a supplier link only on a line
+ * whose `showSourceUrl` is true (ADR-0007).
  *
- * Nothing here is stored, drafted or issued: keeping a Quote and sending it are a later step (ADR-0007), and an
- * invoice draft stays the host's.
+ * Every line is rebuilt when the quote is built ({@see QuoteLine::forShop()}), so a line changed after it was made,
+ * or its Money written to, is checked again, and a `sourceUrl` it was given is cleared; the quote's own properties
+ * are readonly, and {@see total()} and both views hand out Money of their own.
+ *
+ * Nothing here is stored: a kept Quote, with revisions, sending and acceptance, is the model
+ * {@see \Rushing\Commerce\Quoting\Models\Quote} (ADR-0007), which keeps its lines in this form. An invoice draft stays
+ * the host's.
  */
 class Quote extends Data implements SchemaIdentity
 {
@@ -57,7 +63,7 @@ class Quote extends Data implements SchemaIdentity
     ) {
         $code = strtoupper($currency);
 
-        if (preg_match('/^[A-Z]{3}$/', $code) !== 1) {
+        if (preg_match('/\A[A-Z]{3}\z/', $code) !== 1) {
             throw InvalidQuote::currencyCode($currency);
         }
 
@@ -65,7 +71,7 @@ class Quote extends Data implements SchemaIdentity
         $byKey = [];
 
         foreach (array_values($lines) as $given) {
-            $line = $given->rebuilt(); // both Money re-read, the amount re-extended, the codes upper-cased
+            $line = $given->forShop(); // both Money re-read, the amount re-extended, the codes upper-cased, no sourceUrl
 
             if (isset($byKey[$line->key])) {
                 throw InvalidQuote::duplicateKey($line->key);
@@ -155,15 +161,21 @@ class Quote extends Data implements SchemaIdentity
                 continue;
             }
 
-            // No source reaches the Customer: it names the Merchant's suppliers and catalog (ADR-0006).
+            // No source and no snapshot reach the Customer: they name the Merchant's suppliers, catalog and costs
+            // (ADR-0006, ADR-0007). Only the snapshot's link passes, and only when the line says to show it.
+            $url = $line->showSourceUrl ? $line->snapshot?->url : null;
+
             $view[] = isset($rolled[$line->key])
-                ? QuoteLine::for(
+                ? new QuoteLine(
                     key: $line->key,
                     description: $line->description,
-                    unitAmount: new Money($line->amount->minorUnits + $rolled[$line->key], $this->currency),
                     quantity: 1,
+                    unitAmount: new Money($line->amount->minorUnits + $rolled[$line->key], $this->currency),
+                    amount: new Money($line->amount->minorUnits + $rolled[$line->key], $this->currency),
                     taxCode: $line->taxCode,
                     source: QuoteLineSource::none(),
+                    showSourceUrl: $url !== null,
+                    sourceUrl: $url,
                 )
                 : new QuoteLine(
                     key: $line->key,
@@ -173,6 +185,8 @@ class Quote extends Data implements SchemaIdentity
                     amount: new Money($line->amount->minorUnits, $line->amount->currency),
                     taxCode: $line->taxCode,
                     source: QuoteLineSource::none(),
+                    showSourceUrl: $url !== null,
+                    sourceUrl: $url,
                 );
         }
 
@@ -209,11 +223,14 @@ class Quote extends Data implements SchemaIdentity
     }
 
     /**
+     * Version 3 (sourcing 11): its lines are `commerce/quote-line/3` (snapshot, showSourceUrl, sourceUrl, additive and
+     * defaulted), so the v2 -> v3 step is the identity on a stored payload.
+     *
      * Version 2 (sourcing 10): its own properties are as in v1, but its lines are `commerce/quote-line/2`, which gained
      * `rollsInto` (additive, nullable, defaulted), so the v1 -> v2 step is the identity on a stored payload.
      */
     public static function schemaVersion(): int
     {
-        return 2;
+        return 3;
     }
 }

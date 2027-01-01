@@ -1,0 +1,44 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Rushing\SchemaConvergence\ConvergentTable;
+
+/**
+ * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
+ * `vendor:publish --tag=commerce-migrations`). Quoting (ADR-0007): one revision of a kept Quote, its lines in QuoteLine form
+ * (snapshots included), frozen once sent. One per Quote and number.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // CONVERGENT guard (rushing/laravel-schema-convergence/docs/agents/convergent-migration-guards.convention.md):
+        // create when absent, top up when a copy already exists, throw when one exists with an
+        // incompatible column type.
+        ConvergentTable::named($this->table())
+            ->define(function (Blueprint $table): void {
+                $table->uuid('id')->primary();
+                $table->uuid('quote_id');
+                $table->unsignedInteger('number');
+                $table->json('lines');
+                $table->timestamp('sent_at')->nullable();
+                $table->timestamp('expires_at')->nullable();
+                $table->timestamps();
+
+                $table->unique(['quote_id', 'number']);
+            })
+            ->assert();
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists($this->table());
+    }
+
+    private function table(): string
+    {
+        return config('commerce.table_names.quote_revisions', 'commerce_quote_revisions');
+    }
+};

@@ -213,5 +213,30 @@ abstract class TestCase extends Orchestra
 
             $table->unique(['merchant_id', 'name']);
         });
+
+        Schema::create('commerce_quotes', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('merchant_id')->index();
+            $table->string('customer_ref');
+            $table->char('currency', 3);
+            $table->string('status');
+            $table->unsignedInteger('current_revision');
+            $table->unsignedInteger('accepted_revision')->nullable();
+            $table->timestamp('converted_at')->nullable();
+            $table->json('attributes');
+            $table->timestamps();
+        });
+
+        Schema::create('commerce_quote_revisions', function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->uuid('quote_id');
+            $table->unsignedInteger('number');
+            $table->json('lines');
+            $table->timestamp('sent_at')->nullable();
+            $table->timestamp('expires_at')->nullable();
+            $table->timestamps();
+
+            $table->unique(['quote_id', 'number']);
+        });
     }
 }

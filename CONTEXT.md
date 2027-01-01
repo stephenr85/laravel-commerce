@@ -278,8 +278,9 @@ _Avoid_: converted price
 
 ### Quoting
 
-What a Merchant proposes to charge before anything is invoiced. A Quote is a value, not a record:
-nothing is stored, and invoice drafts stay the host's (the Issued entry; ADR-0006).
+What a Merchant proposes to charge before anything is invoiced. A Quote is a value (ADR-0006); a host
+may keep one, with revisions, sending and acceptance (ADR-0007). Invoice drafts stay the host's (the
+Issued entry).
 
 **Quote**:
 A Merchant's proposed charges in one currency: its Quote lines in order, and attributes that are the
@@ -291,7 +292,8 @@ _Avoid_: estimate, proposal, bid; job, work order (the host's words for what is 
 One line of a Quote: a key unique in its quote, a description, a quantity (fractional for hours), a
 unit amount, and the amount, which is always quantity x unit amount as an InvoiceLine figures it. It
 may carry a tax code, a source (the SupplierListing or CatalogItem it was figured from, or none:
-time, a one-off), and the key of the line it rolls into.
+time, a one-off), the key of the line it rolls into, a Snapshot (on a SupplierListing source only),
+and whether the Customer is shown the snapshot's supplier link.
 _Avoid_: line item (the checkout line), InvoiceLine (what it becomes)
 
 **Roll-up**:
@@ -302,7 +304,8 @@ every line as entered (the shop lines).
 _Avoid_: bundle, package (a Catalog grouping); discount (a roll-up never changes the total)
 
 **Customer view**:
-A Quote as the Customer sees it, in order, with no source: a rolled-in line is left out, a line that
+A Quote as the Customer sees it, in order, with no source and no Snapshot (at most the supplier
+link, on a line that asks to show it): a rolled-in line is left out, a line that
 takes roll-ups shows at quantity 1 for its own amount plus everything rolled into it, and every
 other line is as entered. An Invoice of its InvoiceLines passes the Invoice's check and totals the
 Quote's total, which the shop lines total too.
@@ -313,6 +316,27 @@ A Merchant's named, fixed fee (description, amount, tax code) kept to be added t
 line, shown on its own or rolled by default into the line its roll-into name describes. Fixed
 amounts only.
 _Avoid_: surcharge rule, percentage fee (not held); charge (a rail word)
+
+**Snapshot**:
+What figured a sourced Quote line, kept for the Merchant only: the SupplierListing's cost and
+currency, URL and checked-at as they stood, the Selection's reason, and the exchange rate used. It
+is kept in the Revision and never reaches the Customer view; only its link may, when the line asks.
+_Avoid_: listing (the live record, which may change after)
+
+**Revision**:
+One numbered version of a kept Quote's lines. A draft Revision may be edited; editing a Sent Quote
+writes the next Revision as a draft, which supersedes the sent one.
+_Avoid_: version (a schema word), copy, amendment
+
+**Sent**:
+A kept Quote whose current Revision is frozen and put before the Customer (the host delivers it).
+Only a sent, current, unexpired Revision can be Accepted.
+_Avoid_: issued (an Invoice word, the Issued entry), published, delivered (the host's)
+
+**Accepted**:
+A kept Quote whose Customer took one named Revision. Final: it cannot be revised, declined or
+accepted again, and its customer view becomes InvoiceLines once.
+_Avoid_: approved, signed; won (a sales-stage word); invoiced (the host's next step)
 
 ## Related concepts this context does NOT own
 
