@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
- * `vendor:publish --tag=commerce-migrations`). Sourcing 12: a Starting price on a CatalogItem and
+ * `vendor:publish --tag=commerce-sourcing-migrations`, its own tag since sourcing 13). Sourcing 12: a Starting price on a CatalogItem and
  * a CatalogItemVariant, `starting_price_minor_units` and `starting_price_currency`, both nullable.
  *
  * Why a stub of its own: the two catalog `create_*` stubs declare these columns for a fresh

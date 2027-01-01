@@ -7,7 +7,7 @@ use Rushing\SchemaConvergence\ConvergentTable;
 
 /**
  * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
- * `vendor:publish --tag=commerce-migrations`). Quoting (ADR-0007): one revision of a kept Quote, its lines in QuoteLine form
+ * `vendor:publish --tag=commerce-sourcing-migrations`, its own tag since sourcing 13). Quoting (ADR-0007): one revision of a kept Quote, its lines in QuoteLine form
  * (snapshots included), frozen once sent. One per Quote and number.
  */
 return new class extends Migration

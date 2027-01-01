@@ -12,7 +12,8 @@ use Spatie\LaravelPackageTools\PackageServiceProvider;
  * follows: migrations ship as timestamp-less `.php.stub` files, registered via
  * spatie/laravel-package-tools' `->hasMigrations([...])`, never auto-loaded at runtime
  * (`loadMigrationsFrom()`). `vendor:publish --tag=commerce-migrations` re-stamps + sequences
- * them into the host at install time.
+ * them into the host at install time; since sourcing 13 the sourcing and quoting stubs are registered
+ * apart, under `commerce-sourcing-migrations`, by an ordinary publishes() per stub.
  *
  * A rushing-tier local of the same shape the `splicewire/laravel-beam` family runs its own
  * migrations audits on ({@see \Splicewire\Beam\Doctor\Support\StubMigrationsAudit}) — this
@@ -27,7 +28,11 @@ use Spatie\LaravelPackageTools\PackageServiceProvider;
  * constructs it instead of subclassing it. Purely mechanical
  * (source-text + filesystem inspection), zero semantic judgment: fails on a stray
  * `loadMigrationsFrom(` over the package's OWN vendor source, warns when `->hasMigrations(`
- * is absent, fails on a real (non-`.stub`) `.php` migration file sitting alongside the stubs.
+ * is absent, fails on a real (non-`.stub`) `.php` migration file sitting alongside the stubs, and
+ * (sourcing 13) warns on a `.php.stub` whose name the provider's source never writes: with a second
+ * registration beside `->hasMigrations([...])`, that call being present no longer shows every stub is
+ * registered, so each stub's name (`shared/create_x_table`, as both registrations write it) is looked
+ * for as a quoted string in the provider's source.
  */
 final class StubMigrationsAudit implements DoctorAudit
 {
@@ -107,11 +112,54 @@ final class StubMigrationsAudit implements DoctorAudit
             }
         }
 
+        $unregistered = $this->unregisteredStubs($source, $migrationsDir);
+
+        if ($unregistered !== []) {
+            return [Finding::warn(
+                $check,
+                "{$this->serviceProviderClass()} names no publish registration for: ".implode(', ', $unregistered).
+                ' — a stub under no tag is never published (each stub is named in ->hasMigrations([...]) or in '.
+                'a publishes() registration of its own).',
+            )];
+        }
+
         return [Finding::pass(
             $check,
             "{$this->serviceProviderClass()} ships publish-only .stub migrations via ->hasMigrations([...]), ".
             'no loadMigrationsFrom() over its own source.',
         )];
+    }
+
+    /**
+     * Each `.php.stub` under $migrationsDir (and one folder down) whose name, relative to it and
+     * without the extension, the provider's source never writes as a quoted string. Mechanical, like
+     * the rest: it reads text, so a name built at runtime would read as unregistered.
+     *
+     * @return list<string>
+     */
+    private function unregisteredStubs(string $source, string $migrationsDir): array
+    {
+        if (! is_dir($migrationsDir)) {
+            return [];
+        }
+
+        $stubs = array_merge(
+            glob($migrationsDir.'/*.php.stub') ?: [],
+            glob($migrationsDir.'/*/*.php.stub') ?: [],
+        );
+        $missing = [];
+
+        foreach ($stubs as $stub) {
+            $name = substr($stub, strlen($migrationsDir) + 1, -strlen('.php.stub'));
+
+            if (! str_contains($source, "'{$name}'") && ! str_contains($source, "\"{$name}\"")) {
+                $missing[] = $name;
+            }
+        }
+
+        sort($missing);
+
+        return $missing;
     }
 
     /**

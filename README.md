@@ -37,6 +37,28 @@ php artisan vendor:publish --tag=commerce-config
 `laravel/cashier` and `stripe/stripe-php` are only needed for the `stripe` driver — a host using
 the metering plane alone does not require them.
 
+### Migrations
+
+The migrations ship as publish-only stubs, stamped into the host's `database/migrations/shared` on
+publish and never loaded from the package. They come under two tags:
+
+```
+php artisan vendor:publish --tag=commerce-migrations           # the core: redemptions, credit entries, auto-reload, ACP
+php artisan vendor:publish --tag=commerce-sourcing-migrations  # sourcing and quoting: catalog, suppliers, rates, fees, quotes
+php artisan migrate --path=database/migrations/shared
+```
+
+Publish the sourcing tag only if the host uses sourcing or quoting (ADR-0005 to 0007); without it the
+host gets none of those tables. `vendor:publish --provider="Rushing\Commerce\CommerceServiceProvider"`
+and `--all` bring both tags. A republish, plain or `--force`, reuses each published file's name, so
+`migrate` never runs a stub twice; the one new file a later version adds is what runs.
+`migrate` reads a folder without descending into it: cover `shared` by its `--path`, as above, or by
+registering that folder with the migrator (beam-tenancy's `registerSharedMigrationsPath()` does).
+
+A host that published the catalog tables before sourcing 12 (when they came under
+`commerce-migrations`) gets the starting-price columns from `--tag=commerce-sourcing-migrations` and a
+`migrate` of `shared`: one new file, the add stub, runs once and keeps every row.
+
 ## Money-in
 
 One primitive collects money regardless of provider. Build an `Order`, place it, get a `Purchase`:

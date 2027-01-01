@@ -38,7 +38,10 @@ normalised when read can never go stale against a rate that moved; a stored one 
 ## Consequences
 
 - Opt-in through publish-only stubs: consumers that pin this package see no new table, config key
-  they must set, or changed behaviour until they publish the sourcing migrations.
+  they must set, or changed behaviour until they publish the sourcing migrations. Since sourcing 13
+  those stubs (with quoting's, ADR-0006 and 0007) publish under a tag of their own,
+  `commerce-sourcing-migrations`, so publishing the core `commerce-migrations` brings none of them;
+  `--provider` and `--all` bring both.
 - Nothing existing changes: no Data class, interface, enum, event, table, column, `commerce.*` key or
   route macro is altered. `Offer`, `Price`, `Money`, `LineItem`, `Order` and `InvoiceLine` are not
   touched; Cost is Money, on the Merchant's side.
@@ -60,6 +63,11 @@ resolved by the host.
 
 A host that published the catalog tables before the columns existed gets them from a stub of their
 own, `add_commerce_catalog_starting_price_columns`, on its next `vendor:publish
---tag=commerce-migrations` and a `migrate` that covers `database/migrations/shared` (registered with the
-migrator, or named by `--path`, as for every commerce stub). Editing the create stubs alone would not
-reach it: an already-published stub keeps its filename on a republish and is never run again.
+--tag=commerce-sourcing-migrations` and a `migrate` that covers `database/migrations/shared` (registered
+with the migrator, or named by `--path`, as for every commerce stub). Editing the create stubs alone
+would not reach it: an already-published stub keeps its filename on a republish and is never run again.
+
+*Superseded in part by sourcing 13:* this paragraph named `--tag=commerce-migrations` when it was
+written. The sourcing stubs, the add stub among them, moved to `commerce-sourcing-migrations`, and the
+core tag no longer brings the add stub. A pre-12 host's republish of that tag, plain or `--force`, gets
+one new file, the add stub, run once with every row kept (tests/SourcingMigrationsTagTest.php, host (c)).

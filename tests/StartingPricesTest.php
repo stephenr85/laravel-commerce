@@ -347,9 +347,11 @@ describe('the Data classes', function () {
 
 /**
  * The migration path. A host that published and ran 02's catalog stubs gets the columns from the
- * add stub on its next `vendor:publish --tag=commerce-migrations` and `migrate`: package-tools reuses
- * an already-published copy's filename, so 02's copies are skipped (or overwritten in place with
- * --force) and never run again.
+ * add stub on its next `vendor:publish --tag=commerce-sourcing-migrations` and `migrate`: package-tools'
+ * generateMigrationName reuses an already-published copy's filename, so 02's copies are skipped (or
+ * overwritten in place with --force) and never run again. Since sourcing 13 the sourcing stubs have that
+ * tag of their own; before it they came with `commerce-migrations` (tests/SourcingMigrationsTagTest.php
+ * proves the move, host (c) among them).
  */
 describe('a host that ran 02 before the columns existed', function () {
     beforeEach(function () {
@@ -362,12 +364,16 @@ describe('a host that ran 02 before the columns existed', function () {
         (new Filesystem)->deleteDirectory($this->host);
     });
 
-    /** What package-tools does at boot: stamp a destination per stub, reusing a published name. */
+    /**
+     * What the provider does at boot: stamp a destination per stub, reusing a published name, for the
+     * core tag (package-tools) and the sourcing tag (sourcing 13, the same generateMigrationName).
+     */
     function spRegisterPublishes(): void
     {
         $provider = new CommerceServiceProvider(app());
         $provider->register();
         (fn () => $this->bootPackageMigrations())->call($provider);
+        (fn () => $this->bootSourcingMigrations())->call($provider);
     }
 
     /**
@@ -408,7 +414,7 @@ describe('a host that ran 02 before the columns existed', function () {
     function spHostBefore12(string $host): void
     {
         spRegisterPublishes();
-        Artisan::call('vendor:publish', ['--tag' => 'commerce-migrations']);
+        Artisan::call('vendor:publish', ['--tag' => 'commerce-sourcing-migrations']);
 
         $published = spPublished($host);
         (new Filesystem)->delete($published['add_commerce_catalog_starting_price_columns.php']);
@@ -466,7 +472,7 @@ describe('a host that ran 02 before the columns existed', function () {
         $before = array_map(fn ($path) => [basename($path), file_get_contents($path)], $copies);
 
         spRegisterPublishes();
-        Artisan::call('vendor:publish', ['--tag' => 'commerce-migrations']);
+        Artisan::call('vendor:publish', ['--tag' => 'commerce-sourcing-migrations']);
         $after = spPublished($this->host);
 
         // Every copy it had kept its name and its bytes; the one new file is the add stub.
@@ -484,7 +490,7 @@ describe('a host that ran 02 before the columns existed', function () {
         $copies = spPublished($this->host);
 
         spRegisterPublishes();
-        Artisan::call('vendor:publish', ['--tag' => 'commerce-migrations', '--force' => true]);
+        Artisan::call('vendor:publish', ['--tag' => 'commerce-sourcing-migrations', '--force' => true]);
         $after = spPublished($this->host);
 
         expect(array_map('basename', array_intersect_key($after, $copies)))->toBe(array_map('basename', $copies))
@@ -503,7 +509,7 @@ describe('a host that ran 02 before the columns existed', function () {
         $fresh = Schema::connection('fresh');
 
         spRegisterPublishes();
-        Artisan::call('vendor:publish', ['--tag' => 'commerce-migrations']);
+        Artisan::call('vendor:publish', ['--tag' => 'commerce-sourcing-migrations']);
         $published = spPublished($this->host);
         $add = $published['add_commerce_catalog_starting_price_columns.php'];
 

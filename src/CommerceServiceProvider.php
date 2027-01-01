@@ -2,6 +2,7 @@
 
 namespace Rushing\Commerce;
 
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Rushing\Commerce\Acp\AgenticCheckout;
@@ -79,20 +80,58 @@ class CommerceServiceProvider extends PackageServiceProvider
                 'shared/create_commerce_auto_reload_configs_table',
                 'shared/create_commerce_auto_reload_attempts_table',
                 'shared/create_commerce_acp_tables',
-                'shared/create_commerce_catalog_items_table',
-                'shared/create_commerce_catalog_item_variants_table',
-                'shared/create_commerce_catalog_item_alternatives_table',
-                'shared/create_commerce_exchange_rates_table',
-                'shared/create_commerce_suppliers_table',
-                'shared/create_commerce_supplier_listings_table',
-                'shared/create_commerce_supplier_defaults_table',
-                'shared/create_commerce_fee_templates_table',
-                'shared/create_commerce_quotes_table',
-                'shared/create_commerce_quote_revisions_table',
-                // After every create: a host that published the catalog tables before sourcing 12 gets this one new
-                // file on its next publish (an already-published name is reused and never rerun).
-                'shared/add_commerce_catalog_starting_price_columns',
             ]);
+    }
+
+    /**
+     * The sourcing and quoting stubs (sourcing 13), published under a tag of their own,
+     * `commerce-sourcing-migrations`, so a host opts in to them apart from the core stubs (ADR-0005).
+     * In publish order: every create, then the add stub, which gives a host that published the
+     * catalog tables before sourcing 12 the starting-price columns.
+     */
+    public const SOURCING_MIGRATIONS = [
+        'shared/create_commerce_catalog_items_table',
+        'shared/create_commerce_catalog_item_variants_table',
+        'shared/create_commerce_catalog_item_alternatives_table',
+        'shared/create_commerce_exchange_rates_table',
+        'shared/create_commerce_suppliers_table',
+        'shared/create_commerce_supplier_listings_table',
+        'shared/create_commerce_supplier_defaults_table',
+        'shared/create_commerce_fee_templates_table',
+        'shared/create_commerce_quotes_table',
+        'shared/create_commerce_quote_revisions_table',
+        'shared/add_commerce_catalog_starting_price_columns',
+    ];
+
+    public const SOURCING_MIGRATIONS_TAG = 'commerce-sourcing-migrations';
+
+    /**
+     * Register {@see self::SOURCING_MIGRATIONS} under {@see self::SOURCING_MIGRATIONS_TAG} the way
+     * package-tools registers `->hasMigrations([...])` under `commerce-migrations`: an ordinary
+     * publishes() per stub, its destination from package-tools' own generateMigrationName(). So a stub
+     * is stamped on its first publish, an already-published name is reused (skipped by a plain publish,
+     * overwritten in place by --force) and `migrate` never runs it twice. Not Laravel's
+     * publishesMigrations(), whose paths vendor:publish may restamp on a forced overwrite.
+     *
+     * The stamps start after the core stubs' seconds, so a provider-wide publish (`--provider`,
+     * `--all`, which bring both tags) keeps the core first and the add stub last.
+     */
+    protected function bootSourcingMigrations(): void
+    {
+        if (! $this->app->runningInConsole()) {
+            return;
+        }
+
+        $now = Carbon::now()->addSeconds(count($this->package->migrationFileNames));
+
+        foreach (self::SOURCING_MIGRATIONS as $migrationFileName) {
+            $stub = $this->package->basePath("/../database/migrations/{$migrationFileName}.php.stub");
+
+            $this->publishes(
+                [$stub => $this->generateMigrationName($migrationFileName, $now->addSecond())],
+                self::SOURCING_MIGRATIONS_TAG,
+            );
+        }
     }
 
     public function packageRegistered(): void
@@ -149,6 +188,8 @@ class CommerceServiceProvider extends PackageServiceProvider
 
     public function packageBooted(): void
     {
+        $this->bootSourcingMigrations();
+
         // The ACP protocol routes ship as brand-blind definitions; the host mounts
         // them inside its own public tenant group (prefix + tenancy middleware) by
         // calling Route::commerceAcpRoutes(). Mirrors the beam-commerce macro seam.

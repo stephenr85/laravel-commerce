@@ -7,7 +7,7 @@ use Rushing\SchemaConvergence\ConvergentTable;
 
 /**
  * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
- * `vendor:publish --tag=commerce-migrations`). Sourcing (ADR-0005): recorded exchange rates, read by
+ * `vendor:publish --tag=commerce-sourcing-migrations`, its own tag since sourcing 13). Sourcing (ADR-0005): recorded exchange rates, read by
  * the `table` exchange-rate driver. Opt-in: a host that does not publish it sees no change.
  */
 return new class extends Migration

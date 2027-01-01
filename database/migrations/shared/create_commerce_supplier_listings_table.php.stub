@@ -7,7 +7,7 @@ use Rushing\SchemaConvergence\ConvergentTable;
 
 /**
  * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
- * `vendor:publish --tag=commerce-migrations`). Sourcing (ADR-0005): a SupplierListing, one
+ * `vendor:publish --tag=commerce-sourcing-migrations`, its own tag since sourcing 13). Sourcing (ADR-0005): a SupplierListing, one
  * Supplier's offer of one CatalogItem (or one of its variants). Its Cost is Money: integer minor
  * units and an ISO code, as `Money` holds them. A normalised cost is computed at read time and
  * never stored, so there is no column for it.

@@ -7,7 +7,7 @@ use Rushing\SchemaConvergence\ConvergentTable;
 
 /**
  * Publish-only spatie/laravel-package-tools stub (timestamp-less `.php.stub`, re-stamped on
- * `vendor:publish --tag=commerce-migrations`). Sourcing (ADR-0005): two CatalogItems of one Merchant
+ * `vendor:publish --tag=commerce-sourcing-migrations`, its own tag since sourcing 13). Sourcing (ADR-0005): two CatalogItems of one Merchant
  * linked as alternatives. One row per pair, the lower id first, so the link has no direction.
  */
 return new class extends Migration
