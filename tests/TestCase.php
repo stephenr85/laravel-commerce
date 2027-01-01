@@ -134,8 +134,9 @@ abstract class TestCase extends Orchestra
             $table->uuid('id')->primary();
             $table->char('base', 3);
             $table->char('quote', 3);
-            $table->decimal('rate', 24, 12);
-            $table->timestamp('as_of');
+            // Mirrors the stub on SQLite: the rate as decimal text, as_of to the microsecond.
+            $table->string('rate', 32);
+            $table->timestamp('as_of', 6);
             $table->string('source');
             $table->timestamps();
 

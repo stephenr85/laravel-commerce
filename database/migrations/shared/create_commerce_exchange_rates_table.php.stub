@@ -17,13 +17,20 @@ return new class extends Migration
         // CONVERGENT guard (rushing/laravel-schema-convergence/docs/agents/convergent-migration-guards.convention.md):
         // create when absent, top up when a copy already exists, throw when one exists with an
         // incompatible column type.
+        // SQLite has no exact decimal: a `decimal` column there is NUMERIC and hands back a float,
+        // which can move a rate (PRD: rates are decimal strings, never floats). So on SQLite the rate
+        // is kept as its decimal text; everywhere else it is decimal(24,12). `as_of` keeps
+        // microseconds, so "at or before" holds within a second.
+        $sqlite = Schema::connection($this->getConnection())->getConnection()->getDriverName() === 'sqlite';
+
         ConvergentTable::named($this->table())
-            ->define(function (Blueprint $table): void {
+            ->on($this->getConnection())
+            ->define(function (Blueprint $table) use ($sqlite): void {
                 $table->uuid('id')->primary();
                 $table->char('base', 3);
                 $table->char('quote', 3);
-                $table->decimal('rate', 24, 12);
-                $table->timestamp('as_of');
+                $sqlite ? $table->string('rate', 32) : $table->decimal('rate', 24, 12);
+                $table->timestamp('as_of', 6);
                 $table->string('source');
                 $table->timestamps();
 

@@ -19,6 +19,7 @@ function converterWithFixed(array $rates): CurrencyConverter
 {
     config()->set('commerce.exchange.driver', 'fixed');
     config()->set('commerce.exchange.fixed', $rates);
+    app(ExchangeRatesManager::class)->forgetDrivers(); // the fixed driver reads config when built
 
     return app(CurrencyConverter::class);
 }
@@ -102,6 +103,37 @@ describe('the converter', function () {
             ->and($converted->rate)->toBeNull();
     });
 
+    it('rounds a half to JPY up and just below it down, direct and inverse', function () {
+        $direct = converterWithFixed(['USD' => ['JPY' => '100.5']]);
+        expect($direct->convert(Money::of(100, 'USD'), 'JPY')->money)->toEqual(Money::of(101, 'JPY'));
+
+        $direct = converterWithFixed(['USD' => ['JPY' => '100.499999999999']]);
+        expect($direct->convert(Money::of(100, 'USD'), 'JPY')->money)->toEqual(Money::of(100, 'JPY'));
+
+        // Only JPY to USD is known: USD 2.01 / 0.02 = 100.5 JPY, and / 0.020001 = 100.49... JPY.
+        $inverse = converterWithFixed(['JPY' => ['USD' => '0.02']]);
+        expect($inverse->convert(Money::of(201, 'USD'), 'JPY')->money)->toEqual(Money::of(101, 'JPY'));
+
+        $inverse = converterWithFixed(['JPY' => ['USD' => '0.020001']]);
+        expect($inverse->convert(Money::of(201, 'USD'), 'JPY')->money)->toEqual(Money::of(100, 'JPY'));
+    });
+
+    it('rounds a half to KWD\'s three decimals up and just below it down, direct and inverse', function () {
+        // USD 1.00 is 1000 in KWD's scale: * 0.3075 = 307.5 fils, * 0.30749 = 307.49 fils.
+        $direct = converterWithFixed(['USD' => ['KWD' => '0.3075']]);
+        expect($direct->convert(Money::of(100, 'USD'), 'KWD')->money)->toEqual(Money::of(308, 'KWD'));
+
+        $direct = converterWithFixed(['USD' => ['KWD' => '0.30749']]);
+        expect($direct->convert(Money::of(100, 'USD'), 'KWD')->money)->toEqual(Money::of(307, 'KWD'));
+
+        // Only KWD to USD is known: USD 0.98 is 980 in KWD's scale; / 8 = 122.5 fils, / 8.0001 = 122.49... fils.
+        $inverse = converterWithFixed(['KWD' => ['USD' => '8']]);
+        expect($inverse->convert(Money::of(98, 'USD'), 'KWD')->money)->toEqual(Money::of(123, 'KWD'));
+
+        $inverse = converterWithFixed(['KWD' => ['USD' => '8.0001']]);
+        expect($inverse->convert(Money::of(98, 'USD'), 'KWD')->money)->toEqual(Money::of(122, 'KWD'));
+    });
+
     it('refuses a rate that is not positive', function () {
         converterWithFixed(['EUR' => ['USD' => '0']])->convert(Money::of(100, 'EUR'), 'USD');
     })->throws(InvalidArgumentException::class);
@@ -151,6 +183,57 @@ describe('the table driver', function () {
         recordRate('EUR', 'USD', '1.0900', '2026-12-15 00:00:00');
 
         expect((new TableRates)->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-16', 'UTC'))->rate)->toBe('1.09');
+    });
+
+    it('keeps a rate exact through the table, even where SQLite would read a float', function () {
+        // As a float, 100.499999999999 reads back as 100.5 and USD 1.00 would become JPY 101.
+        config()->set('commerce.exchange.driver', 'table');
+        recordRate('USD', 'JPY', '100.499999999999', '2026-12-15 00:00:00');
+
+        $converted = app(CurrencyConverter::class)->convert(Money::of(100, 'USD'), 'JPY');
+
+        expect($converted->rate->rate)->toBe('100.499999999999')
+            ->and($converted->money)->toEqual(Money::of(100, 'JPY'));
+    });
+
+    it('refuses to record a rate the decimal(24,12) column would round', function (string $rate) {
+        recordRate('EUR', 'USD', $rate, '2026-12-15 00:00:00');
+    })->with([
+        'thirteen decimals' => '1.0832000000001',
+        'thirteen integer digits' => '1234567890123',
+    ])->throws(InvalidArgumentException::class, '12 digits');
+
+    it('compares times to the microsecond: before, equal to and after a rate within one second', function () {
+        recordRate('EUR', 'USD', '1.0800', '2026-12-15 12:00:00.900000');
+        $driver = new TableRates;
+
+        expect($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.100000', 'UTC')))->toBeNull()
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.899999', 'UTC')))->toBeNull()
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.900000', 'UTC'))->rate)->toBe('1.08')
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.900001', 'UTC'))->rate)->toBe('1.08')
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.900001', 'UTC'))->asOf->format('Y-m-d H:i:s.u'))
+            ->toBe('2026-12-15 12:00:00.900000');
+    });
+
+    it('keeps two rates from one source within the same second apart', function () {
+        recordRate('EUR', 'USD', '1.0800', '2026-12-15 12:00:00.100000');
+        recordRate('EUR', 'USD', '1.0900', '2026-12-15 12:00:00.600000');
+        $driver = new TableRates;
+
+        expect($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.500000', 'UTC'))->rate)->toBe('1.08')
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15 12:00:00.600000', 'UTC'))->rate)->toBe('1.09');
+    });
+
+    it('compares a time given with another offset as the same instant in UTC', function () {
+        // Recorded at 13:00:00.500 in +01:00, which is 12:00:00.500 UTC.
+        app(ExchangeRateRecorder::class)->record(new ExchangeRate(
+            'EUR', 'USD', '1.08', CarbonImmutable::parse('2026-12-15T13:00:00.500+01:00'), 'ecb'
+        ));
+        $driver = new TableRates;
+
+        expect($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15T12:00:00.499Z')))->toBeNull()
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15T07:00:00.500-05:00'))->rate)->toBe('1.08')
+            ->and($driver->rate('EUR', 'USD', CarbonImmutable::parse('2026-12-15T07:00:00.499-05:00')))->toBeNull();
     });
 
     it('converts through the manager when the table driver is selected', function () {
@@ -221,6 +304,27 @@ describe('the manager', function () {
             'commerce.exchange.drivers.fixed',
             'commerce.exchange.drivers.table',
         ])->and($manager->resolve('fixed'))->toBeInstanceOf(Closure::class);
+    });
+
+    it('builds a host driver the way the docs show: a static closure taking the container', function () {
+        app()->instance('tests.rate-feed', new FixedRates(['EUR' => ['USD' => '1.2']]));
+
+        $manager = app(ExchangeRatesManager::class)
+            ->extend('feed', static fn ($app) => $app->make('tests.rate-feed'));
+
+        expect($manager->driver('feed')->rate('EUR', 'USD')->rate)->toBe('1.2');
+    });
+
+    it('uses a replacement driver even when the old one was already built', function () {
+        config()->set('commerce.exchange.fixed', ['EUR' => ['USD' => '1.0832']]);
+        $manager = app(ExchangeRatesManager::class);
+
+        expect($manager->rate('EUR', 'USD')->rate)->toBe('1.0832');
+
+        $manager->extend('fixed', static fn () => new FixedRates(['EUR' => ['USD' => '2']]));
+
+        expect($manager->rate('EUR', 'USD')->rate)->toBe('2')
+            ->and(app(CurrencyConverter::class)->convert(Money::of(100, 'EUR'), 'USD')->money)->toEqual(Money::of(200, 'USD'));
     });
 
     it('routes a host driver through extend() into the keyspace', function () {

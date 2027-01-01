@@ -6,13 +6,15 @@ use Brick\Math\BigDecimal;
 use Carbon\CarbonImmutable;
 use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
+use Rushing\Commerce\Exchange\ExchangeRateRecorder;
 use Rushing\Commerce\Exchange\Models\StoredExchangeRate;
 
 /**
  * The `table` exchange-rate driver: rows of the `exchange_rates` table, which a host fills from any
  * feed through {@see \Rushing\Commerce\Exchange\ExchangeRateRecorder}. It answers with the latest row
  * for the pair whose `as_of` is at or before `$at` (now when null); a row after `$at` is never used.
- * Rows with the same `as_of` from two sources: the one recorded last wins, then the source's name.
+ * Rows with the same `as_of` from two sources: the latest insertion wins (by `created_at`, to the second;
+ * recording an existing row again keeps its `created_at`), then the source's name.
  */
 class TableRates implements ExchangeRateSource
 {
@@ -24,7 +26,7 @@ class TableRates implements ExchangeRateSource
         $row = StoredExchangeRate::query()
             ->where('base', $from)
             ->where('quote', $to)
-            ->where('as_of', '<=', ($at ?? CarbonImmutable::now())->utc())
+            ->where('as_of', '<=', ExchangeRateRecorder::instant($at ?? CarbonImmutable::now()))
             ->orderByDesc('as_of')
             ->orderByDesc('created_at')
             ->orderBy('source')
@@ -44,9 +46,8 @@ class TableRates implements ExchangeRateSource
     }
 
     /**
-     * The stored rate as a plain decimal string without trailing zeros. A database returns a decimal
-     * column as a string; SQLite, which has no decimal type, may hand back a float, which is read by
-     * its shortest string form.
+     * The stored rate as a plain decimal string without trailing zeros. A decimal column comes back as
+     * a string; on SQLite the column is the rate's own text (see the migration), so no float is read.
      */
     private static function decimal(mixed $raw): string
     {

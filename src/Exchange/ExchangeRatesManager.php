@@ -91,7 +91,13 @@ class ExchangeRatesManager extends Manager implements ExchangeRateSource, Gated,
 
         $this->sources->register($key, $entry, $by, $ability);
 
-        parent::extend($this->driverName($key), $entry);
+        $name = $this->driverName($key);
+
+        parent::extend($name, $entry);
+
+        // Supersede means supersede: a driver already built under this key is dropped, so the next
+        // driver() call builds the replacement instead of returning the old instance.
+        unset($this->drivers[$name]);
 
         return $this;
     }

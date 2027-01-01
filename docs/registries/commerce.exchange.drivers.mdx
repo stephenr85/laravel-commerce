@@ -32,7 +32,10 @@ Two drivers are registered when `ExchangeRatesManager` is constructed:
 - **`fixed`** reads rates written in config, `commerce.exchange.fixed`, as decimal strings:
   `['EUR' => ['USD' => '1.0832']]`. Each is as of now, from the source `config`. A float is refused.
 - **`table`** reads the `exchange_rates` table (publish its migration first). It answers with the
-  latest row for the pair whose `as_of` is at or before the time asked, and never a later one.
+  latest row for the pair whose `as_of` is at or before the time asked, and never a later one. Times
+  are compared in UTC to the microsecond. Two sources at the same `as_of`: the latest insertion wins,
+  then the source's name. On SQLite the rate is stored as its decimal text, elsewhere as
+  decimal(24,12); a rate that would not fit is refused when it is recorded.
   `ExchangeRateRecorder::record()` writes rows, so a host fills the table from any feed; recording
   the same pair, time and source again replaces the rate.
 
@@ -63,16 +66,19 @@ use Rushing\Commerce\Exchange\ExchangeRatesManager;
 public function boot(): void
 {
     $this->app->make(ExchangeRatesManager::class)
-        ->extend('feed', fn () => $this->app->make(MyRateFeed::class));
+        ->extend('feed', static fn ($app) => $app->make(MyRateFeed::class));
 }
 ```
 
-An entry must be a closure, and its key is one segment. Listing the keys never builds a driver.
+An entry must be a closure, and its key is one segment. The manager calls it with the container and
+rebinds a non-static closure to itself, so take what you need from `$app`, not `$this`. Listing the
+keys never builds a driver.
 
 ## Duplicates
 
 The [**duplicate-key policy**](/beam/docs/foundations/registries#key-policies) is
-**supersede**. Registering `table` again replaces the shipped driver.
+**supersede**. Registering `table` again replaces the shipped driver, even one already built: the
+next conversion uses the replacement.
 
 ## Related registries
 
