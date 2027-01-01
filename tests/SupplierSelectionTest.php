@@ -2,11 +2,13 @@
 
 use Carbon\CarbonImmutable;
 use Illuminate\Database\QueryException;
+use Rushing\Commerce\Contracts\ExchangeRateSource;
 use Rushing\Commerce\Contracts\SupplierListingSelector;
 use Rushing\Commerce\Data\Money;
 use Rushing\Commerce\Exceptions\ExchangeRateUnavailable;
 use Rushing\Commerce\Exceptions\InvalidSupplierDefault;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
+use Rushing\Commerce\Exchange\Drivers\FixedRates;
 use Rushing\Commerce\Exchange\ExchangeRatesManager;
 use Rushing\Commerce\Sourcing\Data\SupplierSelection;
 use Rushing\Commerce\Sourcing\DefaultSupplierListingSelector;
@@ -261,13 +263,107 @@ describe('the selection, each case naming its reason', function () {
         selRates(['EUR' => ['JPY' => '160.005']]);
         $item = selItem();
 
-        // 1.00 EUR at 160.005 is 160.005 JPY, rounded half up to 160: the same as a 160 JPY listing.
-        $eur = selListing($item, selSupplier('Motorsport'), Money::of(100, 'EUR'), ['checked_at' => CarbonImmutable::parse('2026-12-31 09:00:00', 'UTC')]);
-        selListing($item, selSupplier('Tokyo'), Money::of(160, 'JPY'));
+        // 1.00 EUR at 160.005 is 160.005 JPY, fractionally dearer than 160 JPY before rounding, and the
+        // same 160 after it. The EUR listing is the older, so it wins only if ranking ignored rounding.
+        selListing($item, selSupplier('Motorsport'), Money::of(100, 'EUR'), ['checked_at' => CarbonImmutable::parse('2026-12-29 09:00:00', 'UTC')]);
+        $jpy = selListing($item, selSupplier('Tokyo'), Money::of(160, 'JPY'), ['checked_at' => CarbonImmutable::parse('2026-12-31 09:00:00', 'UTC')]);
 
         expect(selector()->select($item, null, 'JPY'))
             ->normalizedCost->toEqual(Money::of(160, 'JPY'))
-            ->listing->id->toBe($eur->id);
+            ->listing->id->toBe($jpy->id);
+    });
+
+    it('throws for another candidate\'s missing rate even when the preferred supplier wins', function () {
+        $preferred = selSupplier('Summit');
+        $item = selItem(['preferred_supplier_id' => $preferred->id]);
+        selListing($item, $preferred, Money::of(12000, 'USD'));
+        selListing($item, selSupplier('Tokyo'), Money::of(12800, 'JPY'));
+
+        expect(fn () => selector()->select($item))->toThrow(function (ExchangeRateUnavailable $e) {
+            expect($e->getMessage())->toContain('JPY')->toContain('USD');
+        });
+    });
+
+    it('throws for another candidate\'s missing rate even when the category default wins', function () {
+        $default = selSupplier('Summit');
+        $item = selItem();
+        selDefault('intake', $default);
+        selListing($item, $default, Money::of(12000, 'USD'));
+        selListing($item, selSupplier('Tokyo'), Money::of(12800, 'JPY'));
+
+        expect(fn () => selector()->select($item))->toThrow(function (ExchangeRateUnavailable $e) {
+            expect($e->getMessage())->toContain('JPY')->toContain('USD');
+        });
+    });
+
+    it('gives null for a variant with no key yet, never the item\'s own listings', function () {
+        $item = selItem();
+        selListing($item, selSupplier('ItemOnly'), Money::of(12000, 'USD'));
+
+        $unsaved = $item->variants()->make(['sku' => 'NEW', 'options' => []]);
+
+        expect($unsaved->getKey())->toBeNull()
+            ->and(selector()->select($item, $unsaved))->toBeNull();
+    });
+
+    it('gives null for an item listed only on its variants when no variant is chosen', function () {
+        $item = selItem();
+        $black = CatalogItemVariant::create(['catalog_item_id' => $item->id, 'sku' => 'BLK', 'options' => []]);
+        selListing($item, selSupplier('Black'), Money::of(12000, 'USD'), ['catalog_item_variant_id' => $black->id]);
+
+        expect(selector()->select($item))->toBeNull()
+            ->and(selector()->select($item, $black))->not->toBeNull();
+    });
+
+    it('gives null for a saved variant with no listing, beside a listing of the item', function () {
+        $item = selItem();
+        $black = CatalogItemVariant::create(['catalog_item_id' => $item->id, 'sku' => 'BLK', 'options' => []]);
+        $ofItem = selListing($item, selSupplier('ItemOnly'), Money::of(12000, 'USD'));
+
+        expect(selector()->select($item, $black))->toBeNull()
+            ->and(selector()->select($item)->listing->id)->toBe($ofItem->id);
+    });
+
+    it('without a variant chooses a cheaper listing of the item over a dearer listing of a variant', function () {
+        $item = selItem();
+        $black = CatalogItemVariant::create(['catalog_item_id' => $item->id, 'sku' => 'BLK', 'options' => []]);
+        $ofItem = selListing($item, selSupplier('ItemOnly'), Money::of(1000, 'USD'));
+        $ofBlack = selListing($item, selSupplier('Black'), Money::of(90000, 'USD'), ['catalog_item_variant_id' => $black->id]);
+
+        expect(selector()->select($item)->listing->id)->toBe($ofItem->id)
+            ->and(selector()->select($item, $black)->listing->id)->toBe($ofBlack->id);
+    });
+
+    it('converts every candidate at one instant, and the rate carries it', function () {
+        $recorder = new class(new FixedRates(['EUR' => ['USD' => '1.10'], 'GBP' => ['USD' => '1.25']])) implements ExchangeRateSource
+        {
+            /** @var list<CarbonImmutable|null> */
+            public array $asked = [];
+
+            public function __construct(private readonly FixedRates $rates) {}
+
+            public function rate(string $from, string $to, ?CarbonImmutable $at = null): ?ExchangeRate
+            {
+                $this->asked[] = $at;
+
+                return $this->rates->rate($from, $to, $at);
+            }
+        };
+        app()->instance(ExchangeRateSource::class, $recorder);
+
+        $item = selItem();
+        selListing($item, selSupplier('Motorsport'), Money::of(11000, 'EUR'));
+        selListing($item, selSupplier('London'), Money::of(9000, 'GBP'));
+        selListing($item, selSupplier('Summit'), Money::of(12000, 'USD'));
+
+        $selection = selector()->select($item);
+
+        $instants = array_unique(array_map(fn (?CarbonImmutable $at) => $at?->format('Y-m-d H:i:s.u'), $recorder->asked));
+
+        expect($recorder->asked)->toHaveCount(2)
+            ->and($recorder->asked[0])->toBeInstanceOf(CarbonImmutable::class)
+            ->and($instants)->toHaveCount(1)
+            ->and($selection->rate->asOf->format('Y-m-d H:i:s.u'))->toBe($recorder->asked[0]->format('Y-m-d H:i:s.u'));
     });
 });
 
@@ -324,6 +420,39 @@ describe('a category\'s default supplier', function () {
         $default->refresh()->forceFill(['supplier_id' => $stranger->id]);
         expect(fn () => $default->save())->toThrow(InvalidSupplierDefault::class);
         expect(SupplierDefault::findOrFail($default->id)->supplier->name)->toBe('Ours');
+    });
+
+    it('writes merchant and supplier together, so a stale writer cannot pair one merchant with another\'s supplier', function () {
+        $a1 = selSupplier('A1');
+        $a2 = selSupplier('A2');
+        $b1 = selSupplier('B1', 'merchant-b');
+        $default = selDefault('intake', $a1);
+
+        $first = SupplierDefault::findOrFail($default->id);
+        $stale = SupplierDefault::findOrFail($default->id);
+
+        $first->update(['merchant_id' => 'merchant-b', 'supplier_id' => $b1->id]);
+        $stale->update(['supplier_id' => $a2->id]);
+
+        $stored = SupplierDefault::findOrFail($default->id);
+
+        expect($stored->merchant_id)->toBe('merchant-a')
+            ->and($stored->supplier_id)->toBe($a2->id);
+    });
+
+    it('checks the supplier on every save, a category-only save included', function () {
+        $deleted = selSupplier('Gone');
+        $gone = selDefault('intake', $deleted);
+        $deleted->delete();
+
+        expect(fn () => $gone->update(['category_ref' => 'exhaust']))->toThrow(InvalidSupplierDefault::class, 'does not exist');
+
+        $moved = selSupplier('Moved');
+        $default = selDefault('brakes', $moved);
+        $moved->update(['merchant_id' => 'merchant-b']);
+
+        expect(fn () => $default->update(['category_ref' => 'wheels']))->toThrow(InvalidSupplierDefault::class, 'merchant');
+        expect(SupplierDefault::findOrFail($default->id)->category_ref)->toBe('brakes');
     });
 
     it('refuses a supplier that does not exist', function () {

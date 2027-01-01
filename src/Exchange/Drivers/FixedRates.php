@@ -9,8 +9,9 @@ use Rushing\Commerce\Exchange\Data\ExchangeRate;
 
 /**
  * The `fixed` exchange-rate driver: rates written in config, `commerce.exchange.fixed`, as
- * `['EUR' => ['USD' => '1.0832']]`. Each is as of now, from the source `config`. A rate must be a
- * decimal string: a float is refused rather than read with its rounding.
+ * `['EUR' => ['USD' => '1.0832']]`. Each is stamped as of the instant asked for (now when none),
+ * from the source `config`. A rate must be a decimal string: a float is refused rather than read
+ * with its rounding.
  */
 class FixedRates implements ExchangeRateSource
 {
@@ -34,6 +35,6 @@ class FixedRates implements ExchangeRateSource
             );
         }
 
-        return new ExchangeRate($from, $to, $rate, CarbonImmutable::now(), 'config');
+        return new ExchangeRate($from, $to, $rate, $at ?? CarbonImmutable::now(), 'config');
     }
 }

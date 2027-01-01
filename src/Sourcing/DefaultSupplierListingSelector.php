@@ -3,7 +3,6 @@
 namespace Rushing\Commerce\Sourcing;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use Rushing\Commerce\Contracts\SupplierListingSelector;
 use Rushing\Commerce\Exceptions\ExchangeRateUnavailable;
@@ -23,12 +22,16 @@ use Rushing\Commerce\Sourcing\Models\SupplierListing;
  * 2. else the listing of the Merchant's default Supplier for the item's `category_ref`, if it lists it;
  * 3. else the listing with the highest normalised cost.
  *
+ * The candidates are the chosen variant's listings, or with no variant the item's own (those naming no
+ * variant); a variant with no key yet has none. Null when there is no eligible listing. Every
+ * candidate is converted once, at one instant for the whole selection, before any step is tried, so a
+ * candidate in a currency with no rate throws {@see ExchangeRateUnavailable} whichever step would
+ * have won: a quote figured on the wrong basis is worse than none.
+ *
  * A step whose Supplier has no candidate listing falls through. Should one Supplier have more than
  * one candidate listing, steps 1 and 2 choose among that Supplier's listings the way step 3 does.
- * Every ordering is by normalised cost, highest first; a tie goes to the latest `checked_at`, then the
- * lowest id. Each listing that is compared is converted, at one instant for the whole selection, so
- * a listing in a currency with no rate throws {@see ExchangeRateUnavailable}: a quote figured on the
- * wrong basis is worse than none.
+ * Every ordering is by normalised cost (rounded half up to the target's decimals), highest first; a
+ * tie goes to the latest `checked_at`, then the lowest id.
  */
 class DefaultSupplierListingSelector implements SupplierListingSelector
 {
@@ -36,6 +39,10 @@ class DefaultSupplierListingSelector implements SupplierListingSelector
     {
         if ($variant !== null && $variant->catalog_item_id !== $item->getKey()) {
             throw new InvalidArgumentException("Variant {$variant->getKey()} is not a variant of catalog item {$item->getKey()}.");
+        }
+
+        if ($variant !== null && $variant->getKey() === null) {
+            return null; // an unsaved variant has no listing, and the item's own are not its
         }
 
         $currency = strtoupper($currency ?? (string) config('commerce.currency', 'USD'));
@@ -54,6 +61,12 @@ class DefaultSupplierListingSelector implements SupplierListingSelector
             return null;
         }
 
+        /** @var list<array{SupplierListing, ConvertedMoney}> $figured */
+        $figured = $candidates->map(fn (SupplierListing $listing): array => [
+            $listing,
+            $listing->normalizedCost($currency, $at),
+        ])->values()->all();
+
         $steps = [
             [SelectionReason::PreferredSupplier, $item->preferred_supplier_id],
             [SelectionReason::CategoryDefault, $this->categoryDefaultSupplierId($item)],
@@ -64,14 +77,14 @@ class DefaultSupplierListingSelector implements SupplierListingSelector
                 continue;
             }
 
-            $theirs = $candidates->where('supplier_id', $supplierId);
+            $theirs = array_values(array_filter($figured, fn (array $pair): bool => $pair[0]->supplier_id === $supplierId));
 
-            if ($theirs->isNotEmpty()) {
-                return $this->dearest($theirs, $reason, $currency, $at);
+            if ($theirs !== []) {
+                return $this->dearest($theirs, $reason);
             }
         }
 
-        return $this->dearest($candidates, SelectionReason::HighestCost, $currency, $at);
+        return $this->dearest($figured, SelectionReason::HighestCost);
     }
 
     private function categoryDefaultSupplierId(CatalogItem $item): ?string
@@ -86,15 +99,9 @@ class DefaultSupplierListingSelector implements SupplierListingSelector
             ->value('supplier_id');
     }
 
-    /** @param  Collection<int, SupplierListing>  $listings */
-    private function dearest(Collection $listings, SelectionReason $reason, string $currency, CarbonImmutable $at): SupplierSelection
+    /** @param  list<array{SupplierListing, ConvertedMoney}>  $figured */
+    private function dearest(array $figured, SelectionReason $reason): SupplierSelection
     {
-        /** @var list<array{SupplierListing, ConvertedMoney}> $figured */
-        $figured = $listings->map(fn (SupplierListing $listing): array => [
-            $listing,
-            $listing->normalizedCost($currency, $at),
-        ])->all();
-
         usort($figured, function (array $a, array $b): int {
             [$listingA, $costA] = $a;
             [$listingB, $costB] = $b;

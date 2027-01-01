@@ -11,9 +11,11 @@ use Rushing\Commerce\Exceptions\InvalidSupplierDefault;
  * A Merchant's default Supplier for one category (`category_ref`, opaque: the host's taxonomy), the
  * selection's second step (CONTEXT.md, Sourcing). One per Merchant and category.
  *
- * Saving checks that the Supplier exists and is the same Merchant's, however the columns were
- * written, as a SupplierListing's save does. A query-builder `update()` skips model events and so
- * skips the check, as for every Eloquent model.
+ * Every save checks that the Supplier exists and is the same Merchant's, however the columns were
+ * written and whichever changed (a category-only save too, since a Supplier can be deleted or move
+ * Merchant). When the Merchant or the Supplier changes, both are written, so two writers cannot
+ * leave one's Merchant beside the other's Supplier. A query-builder `update()` skips model events
+ * and so skips the check, as for every Eloquent model.
  *
  * @property string $id
  * @property string $merchant_id
@@ -44,6 +46,23 @@ class SupplierDefault extends Model
         return $this->belongsTo(Supplier::class, 'supplier_id');
     }
 
+    /**
+     * When the Merchant or the Supplier changed, write both: the pair is what the save checked.
+     *
+     * @return array<string, mixed>
+     */
+    protected function getDirtyForUpdate()
+    {
+        $dirty = parent::getDirtyForUpdate();
+
+        if (array_key_exists('merchant_id', $dirty) || array_key_exists('supplier_id', $dirty)) {
+            $dirty['merchant_id'] = $this->attributes['merchant_id'];
+            $dirty['supplier_id'] = $this->attributes['supplier_id'];
+        }
+
+        return $dirty;
+    }
+
     private function assertSupplier(): void
     {
         foreach (['merchant_id', 'category_ref'] as $column) {
@@ -52,10 +71,6 @@ class SupplierDefault extends Model
             if (! is_string($value) || trim($value) === '') {
                 throw InvalidSupplierDefault::needs($column);
             }
-        }
-
-        if ($this->exists && ! $this->isDirty(['merchant_id', 'supplier_id'])) {
-            return;
         }
 
         $supplierId = $this->attributes['supplier_id'] ?? null;

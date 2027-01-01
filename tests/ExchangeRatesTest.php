@@ -143,6 +143,19 @@ describe('the fixed driver', function () {
     it('refuses a float rate in config', function () {
         (new FixedRates(['EUR' => ['USD' => 1.0832]]))->rate('EUR', 'USD');
     })->throws(InvalidArgumentException::class, 'decimal string');
+
+    it('stamps a rate with the instant asked for, and with now when none is', function () {
+        $driver = new FixedRates(['EUR' => ['USD' => '1.10']]);
+        $at = CarbonImmutable::parse('2026-12-15 12:00:00.250000', 'UTC');
+        CarbonImmutable::setTestNow('2026-12-31 08:00:00');
+
+        try {
+            expect($driver->rate('EUR', 'USD', $at)->asOf->format('Y-m-d H:i:s.u'))->toBe('2026-12-15 12:00:00.250000')
+                ->and($driver->rate('EUR', 'USD')->asOf->toDateTimeString())->toBe('2026-12-31 08:00:00');
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    });
 });
 
 describe('the table driver', function () {
