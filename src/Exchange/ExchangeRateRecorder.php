@@ -24,7 +24,8 @@ class ExchangeRateRecorder
         }
 
         // The column is decimal(24,12): refuse what it would round rather than store a different rate.
-        if ($decimal->getScale() > 12 || strlen((string) $decimal->getIntegralPart()) > 12) {
+        // Integral digits from the plain string: getIntegralPart() differs across brick/math 0.14 to 1.0.
+        if ($decimal->getScale() > 12 || strlen(explode('.', (string) $decimal)[0]) > 12) {
             throw new InvalidArgumentException("An exchange rate must fit 12 digits before and 12 after the point; got {$rate->rate} for {$rate->from} to {$rate->to}.");
         }
 
