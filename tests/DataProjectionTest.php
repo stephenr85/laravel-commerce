@@ -16,6 +16,9 @@ use Rushing\Commerce\Data\VaultedPaymentMethod;
 use Rushing\Commerce\Enums\PaymentStatus;
 use Rushing\Commerce\Exchange\Data\ConvertedMoney;
 use Rushing\Commerce\Exchange\Data\ExchangeRate;
+use Rushing\Commerce\Quoting\Data\Quote;
+use Rushing\Commerce\Quoting\Data\QuoteLine;
+use Rushing\Commerce\Quoting\Data\QuoteLineSource;
 use Rushing\Commerce\Sourcing\Data\CatalogItem;
 use Rushing\Commerce\Sourcing\Data\CatalogItemVariant;
 use Rushing\Commerce\Sourcing\Data\Supplier;
@@ -48,6 +51,9 @@ it('exposes the neutral records as laravel-data with a schema identity', functio
     Supplier::class,
     SupplierListing::class,
     SupplierSelection::class,
+    Quote::class,
+    QuoteLine::class,
+    QuoteLineSource::class,
     ExchangeRate::class,
     ConvertedMoney::class,
 ]);

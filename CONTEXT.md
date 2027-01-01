@@ -276,6 +276,29 @@ A SupplierListing's Cost converted to the Merchant's currency at read time, over
 Computed, never stored.
 _Avoid_: converted price
 
+### Quoting
+
+What a Merchant proposes to charge before anything is invoiced. A Quote is a value, not a record:
+nothing is stored, and invoice drafts stay the host's (the Issued entry; ADR-0006).
+
+**Quote**:
+A Merchant's proposed charges in one currency: its Quote lines in order, and attributes that are the
+host's own and that the package never reads. Building one with a line in another currency, or two
+lines with one key, is refused, so every Quote can be invoiced.
+_Avoid_: estimate, proposal, bid; job, work order (the host's words for what is quoted)
+
+**Quote line**:
+One line of a Quote: a key unique in its quote, a description, a quantity (fractional for hours), a
+unit amount, and the amount, which is always quantity x unit amount as an InvoiceLine figures it. It
+may carry a tax code, and a source: the SupplierListing or CatalogItem it was figured from, or none
+(time, a one-off).
+_Avoid_: line item (the checkout line), InvoiceLine (what it becomes)
+
+**Customer view**:
+A Quote as the Customer sees it: one InvoiceLine for each Quote line, in order, with no source. An
+Invoice of them passes the Invoice's check and totals the Quote's total.
+_Avoid_: quote (the whole Quote, sources and all), invoice (issued from it by the host)
+
 ## Related concepts this context does NOT own
 
 Kept out on purpose to stop "entitlement" smearing across three axes:
